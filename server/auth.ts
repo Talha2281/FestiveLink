@@ -2,15 +2,25 @@ import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 
+if (!process.env.SESSION_SECRET) {
+  console.warn(
+    '[FestiveLink] SESSION_SECRET is not set. A temporary secret is used, so admin logins are lost on every restart. Set SESSION_SECRET (32+ random characters) in your environment.'
+  );
+}
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const TOKEN_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 
 export function getOwnerAdminEmail(): string {
-  return (process.env.OWNER_ADMIN_EMAIL || 'talhajng264@gmail.com').trim().toLowerCase();
+  return (process.env.OWNER_ADMIN_EMAIL || '').trim().toLowerCase();
 }
 
+// When OWNER_ADMIN_EMAIL is set, only that email may claim or use the admin account.
+// When it is unset, the first person to claim the admin account becomes the owner
+// (setup locks after the first claim). Always set it on a public deployment.
 export function isOwnerEmail(email: string): boolean {
-  return email.trim().toLowerCase() === getOwnerAdminEmail();
+  const owner = getOwnerAdminEmail();
+  if (!owner) return true;
+  return email.trim().toLowerCase() === owner;
 }
 
 export interface SessionPayload {

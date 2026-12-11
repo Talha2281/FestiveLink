@@ -6,6 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../server/app.ts';
 import { cardCustomizationSchema, validateImageFileClient } from '../src/utils/validation.ts';
 
+process.env.OWNER_ADMIN_EMAIL = 'owner@example.com';
+
 describe('FestiveLink Full-Stack Integration & Security Suite', () => {
   let baseUrl = '';
   let server: ReturnType<ReturnType<typeof createApp>['app']['listen']>;
@@ -72,7 +74,7 @@ describe('FestiveLink Full-Stack Integration & Security Suite', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        email: 'talhajng264@gmail.com',
+        email: 'owner@example.com',
         password: 'StrongHolidayPassword123',
         fullName: 'Talha Owner',
       }),
@@ -86,7 +88,7 @@ describe('FestiveLink Full-Stack Integration & Security Suite', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        email: 'talhajng264@gmail.com',
+        email: 'owner@example.com',
         password: 'AnotherPassword123',
       }),
     });
@@ -108,7 +110,7 @@ describe('FestiveLink Full-Stack Integration & Security Suite', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        email: 'talhajng264@gmail.com',
+        email: 'owner@example.com',
         password: 'WrongPassword123',
       }),
     });
@@ -119,7 +121,7 @@ describe('FestiveLink Full-Stack Integration & Security Suite', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        email: 'talhajng264@gmail.com',
+        email: 'owner@example.com',
         password: 'StrongHolidayPassword123',
       }),
     });

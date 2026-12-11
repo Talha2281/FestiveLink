@@ -26,9 +26,8 @@ import type {
 import { ALL_THEMES } from '../templates/allThemes';
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 
-const OWNER_EMAIL = (
-  (import.meta.env.VITE_OWNER_ADMIN_EMAIL as string | undefined) || 'talhajng264@gmail.com'
-)
+// Optional extra client-side check; the real gate is the admin role enforced by Supabase RLS.
+const OWNER_EMAIL = ((import.meta.env.VITE_OWNER_ADMIN_EMAIL as string | undefined) || '')
   .trim()
   .toLowerCase();
 
@@ -143,7 +142,7 @@ export async function loginAdmin(payload: {
       profError ||
       !profile ||
       profile.role !== 'admin' ||
-      String(profile.email).trim().toLowerCase() !== OWNER_EMAIL
+      (OWNER_EMAIL !== '' && String(profile.email).trim().toLowerCase() !== OWNER_EMAIL)
     ) {
       await supabase.auth.signOut();
       throw new Error('Access restricted strictly to the platform owner');

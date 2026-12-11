@@ -78,53 +78,27 @@ npm run build
 
 ---
 
-## Supabase + GitHub + Netlify Deployment Guide
+## Deployment
 
-### 1. Create a Supabase Project
-1. Sign in at [supabase.com](https://supabase.com) and create a new project.
-2. Copy your **Project URL** (`VITE_SUPABASE_URL`) and **Anon Public Key** (`VITE_SUPABASE_ANON_KEY`) from **Project Settings -> API**.
+FestiveLink has two backends. **Only the Express + SQLite mode is feature complete.** Supabase mode currently covers public card viewing, the packages list and photo upload only. Card creation, bulk generation, the contact form and the whole admin dashboard still call the Express `/api/*` routes, so a static-only host (Netlify, Cloudflare Pages) plus Supabase will **not** support them yet.
 
-### 2. Run SQL Migrations
-Open the **SQL Editor** in your Supabase dashboard and execute the migration files in order:
-1. `supabase/migrations/001_initial_schema.sql`
-2. `supabase/migrations/002_rls_and_storage.sql`
+### Recommended: run the Express server (works today)
 
-### 3. Create the First Admin Account in Supabase
-1. In **Authentication -> Users**, click **Add User** and create your administrator email and password.
-2. Copy the created user's UUID and insert their admin profile in the SQL Editor:
-   ```sql
-   insert into public.profiles (id, email, full_name, role)
-   values ('<USER_UUID>', 'your-admin@example.com', 'Talha', 'admin');
-   ```
+1. Pick a Node 22+ host with a persistent disk (Render, Railway or Fly.io). SQLite data and uploads live in `./data`, so mount a volume there.
+2. Build command `npm install && npm run build`, start command `npm start`.
+3. Set environment variables: `SESSION_SECRET` (32+ random chars), `OWNER_ADMIN_EMAIL` (your email), `NODE_ENV=production`.
+4. Visit `/admin` once to claim the admin account.
 
-### 4. Connect GitHub
-1. Ensure `.env` and `data/` are excluded via `.gitignore` (never commit secrets).
-2. Push your repository to GitHub:
-   ```bash
-   git init
-   git add .
-   git commit -m "Initial FestiveLink release"
-   git branch -M main
-   git remote add origin https://github.com/<your-username>/festivelink.git
-   git push -u origin main
-   ```
+### Putting Cloudflare in front (custom domain, CDN, HTTPS)
 
-### 5. Deploy to Netlify
-1. Log in to [netlify.com](https://netlify.com) and select **Add new site -> Import an existing project -> GitHub**.
-2. Choose your `festivelink` repository. Netlify automatically reads `netlify.toml`:
-   - Build command: `npm run build`
-   - Publish directory: `dist`
-   - SPA redirect rule (`/* -> /index.html` with status `200`) ensures `/card/:id` and `/admin` routes work on direct page load.
-3. Under **Site Configuration -> Environment Variables**, add:
-   - `VITE_SUPABASE_URL`
-   - `VITE_SUPABASE_ANON_KEY`
-4. Trigger **Deploy site**.
+1. Add your domain to Cloudflare and point a proxied `CNAME` at your Node host.
+2. Set SSL/TLS mode to **Full (strict)**.
+3. Add a cache rule for `/assets/*` and `/uploads/*`. Do not cache `/api/*`.
 
-### 6. Configure a Custom Domain
-1. In Netlify **Domain Management**, click **Add a domain** and enter your domain (e.g., `festivelink.com`).
-2. Point your registrar's DNS `A` record / `CNAME` to Netlify and enable automatic HTTPS via Let's Encrypt.
+### Cloudflare Pages / Workers (not supported yet)
 
-### 7. Test Generated Public URLs
-1. Open `https://yourdomain.com/admin`, sign in with your admin account, and create a customer order.
-2. Copy the generated URL (e.g., `https://yourdomain.com/card/abc123xyz`).
-3. Open it in a private/incognito browser window (without admin login) on desktop and mobile to confirm the personalized greeting, animations, and tap-to-play music work smoothly.
+Pages is static only, so it needs the API ported to Supabase (or to Workers + D1 + R2, since `node:sqlite` does not run on Workers). The SQL in `supabase/migrations/` is a starting point for that port.
+
+### Test generated public URLs
+
+Create a card from `/create`, open the `/card/...` link in a private window on desktop and mobile, and confirm the greeting, animation and tap-to-play music work.
