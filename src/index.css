@@ -1,0 +1,297 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Fraunces", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+.font-card-editorial {
+  font-family: "Playfair Display", "Fraunces", Georgia, serif;
+}
+
+.font-card-script {
+  font-family: "Great Vibes", "Cormorant Garamond", cursive;
+}
+
+.font-card-modern {
+  font-family: "Bricolage Grotesque", "Plus Jakarta Sans", sans-serif;
+}
+
+.font-card-regal {
+  font-family: "Cinzel", "Cormorant Garamond", serif;
+}
+
+.font-card-handwritten {
+  font-family: "Caveat", "Fraunces", cursive;
+}
+
+.font-card-cormorant {
+  font-family: "Cormorant Garamond", Georgia, serif;
+}
+
+.font-card-urdu {
+  font-family: "Noto Nastaliq Urdu", "Amiri", Georgia, serif;
+  line-height: 2.05;
+}
+
+.card-3d-scene {
+  perspective: 1400px;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+@keyframes card-confetti-3d {
+  0% {
+    transform: translate3d(0, -12vh, 0) rotateX(0deg) rotateY(0deg) rotateZ(0deg);
+    opacity: 0;
+  }
+  12% {
+    opacity: var(--flake-opacity, 0.85);
+  }
+  88% {
+    opacity: var(--flake-opacity, 0.85);
+  }
+  100% {
+    transform: translate3d(var(--flake-drift, 32px), 108vh, 40px) rotateX(540deg) rotateY(360deg) rotateZ(220deg);
+    opacity: 0;
+  }
+}
+
+@keyframes sparkle-burst-3d {
+  0%, 100% {
+    transform: scale(0.55) rotate(0deg);
+    opacity: 0.25;
+  }
+  50% {
+    transform: scale(1.25) rotate(45deg);
+    opacity: 1;
+  }
+}
+
+.animate-confetti-3d {
+  animation: card-confetti-3d var(--flake-duration, 7.5s) linear infinite;
+  animation-delay: var(--flake-delay, 0s);
+  will-change: transform, opacity;
+}
+
+.animate-sparkle-3d {
+  animation: sparkle-burst-3d var(--twinkle-duration, 2.4s) ease-in-out infinite;
+  animation-delay: var(--twinkle-delay, 0s);
+  will-change: transform, opacity;
+}
+
+@keyframes snowfall-fall {
+  0% {
+    transform: translate3d(0, -12vh, 0) rotate(0deg);
+    opacity: 0;
+  }
+  12% {
+    opacity: var(--flake-opacity, 0.75);
+  }
+  88% {
+    opacity: var(--flake-opacity, 0.75);
+  }
+  100% {
+    transform: translate3d(var(--flake-drift, 28px), 108vh, 0) rotate(360deg);
+    opacity: 0;
+  }
+}
+
+@keyframes heart-rise {
+  0% {
+    transform: translate3d(0, 105vh, 0) scale(0.75) rotate(-6deg);
+    opacity: 0;
+  }
+  15% {
+    opacity: var(--flake-opacity, 0.7);
+  }
+  85% {
+    opacity: var(--flake-opacity, 0.7);
+  }
+  100% {
+    transform: translate3d(var(--flake-drift, 20px), -14vh, 0) scale(1.08) rotate(8deg);
+    opacity: 0;
+  }
+}
+
+@keyframes ember-rise {
+  0% {
+    transform: translate3d(0, 102vh, 0) scale(0.6);
+    opacity: 0;
+  }
+  20% {
+    opacity: var(--flake-opacity, 0.8);
+  }
+  80% {
+    opacity: var(--flake-opacity, 0.65);
+  }
+  100% {
+    transform: translate3d(var(--flake-drift, -18px), -10vh, 0) scale(1.2);
+    opacity: 0;
+  }
+}
+
+@keyframes gentle-twinkle {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+@keyframes gift-bob {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+@keyframes tree-sway {
+  0%, 100% {
+    transform: rotate(-0.8deg);
+  }
+  50% {
+    transform: rotate(0.8deg);
+  }
+}
+
+@keyframes lantern-swing {
+  0%, 100% {
+    transform: rotate(-3deg);
+  }
+  50% {
+    transform: rotate(3deg);
+  }
+}
+
+.animate-snowfall {
+  animation: snowfall-fall var(--flake-duration, 10s) linear infinite;
+  animation-delay: var(--flake-delay, 0s);
+  will-change: transform, opacity;
+}
+
+.animate-heart-rise {
+  animation: heart-rise var(--flake-duration, 9s) linear infinite;
+  animation-delay: var(--flake-delay, 0s);
+  will-change: transform, opacity;
+}
+
+.animate-ember-rise {
+  animation: ember-rise var(--flake-duration, 8s) ease-in-out infinite;
+  animation-delay: var(--flake-delay, 0s);
+  will-change: transform, opacity;
+}
+
+.animate-twinkle {
+  animation: gentle-twinkle var(--twinkle-duration, 2.8s) ease-in-out infinite;
+  animation-delay: var(--twinkle-delay, 0s);
+  will-change: transform, opacity;
+}
+
+.animate-gift-bob {
+  animation: gift-bob 3.6s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-tree-sway {
+  animation: tree-sway 5.5s ease-in-out infinite;
+  transform-origin: bottom center;
+  will-change: transform;
+}
+
+.animate-lantern-swing {
+  animation: lantern-swing 4.2s ease-in-out infinite;
+  transform-origin: top center;
+  will-change: transform;
+}
+
+@keyframes celebration-pop {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.3) rotate(0deg);
+    opacity: 1;
+  }
+  25% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(var(--burst-x, 120px), var(--burst-y, -180px), 80px) scale(1.15) rotate(var(--burst-rot, 360deg));
+    opacity: 0;
+  }
+}
+
+@keyframes celebration-halo {
+  0% {
+    transform: scale(0.45);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+
+.animate-celebration-pop {
+  animation: celebration-pop var(--burst-dur, 2.2s) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation-delay: var(--burst-delay, 0s);
+  will-change: transform, opacity;
+}
+
+.animate-celebration-halo {
+  animation: celebration-halo 1.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-snowfall,
+  .animate-heart-rise,
+  .animate-ember-rise,
+  .animate-twinkle,
+  .animate-gift-bob,
+  .animate-tree-sway,
+  .animate-lantern-swing,
+  .animate-confetti-3d,
+  .animate-sparkle-3d,
+  .animate-celebration-pop,
+  .animate-celebration-halo {
+    animation: none !important;
+    transform: none !important;
+  }
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .print\:hidden {
+    display: none !important;
+  }
+}

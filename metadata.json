@@ -1,0 +1,6 @@
+{
+  "name": "FestiveLink",
+  "description": "Create and share personalized animated holiday greeting cards with unique customer URLs and order management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
