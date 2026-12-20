@@ -7,9 +7,7 @@ FestiveLink is a full-stack web application for creating, managing, and deliveri
 ## Architecture Overview
 
 - **Frontend**: React 19, Vite, TypeScript, Tailwind CSS v4, Motion, Lucide React, Zod
-- **Backend (Dual Mode)**:
-  - **Local / Self-Hosted Express + SQLite (`server.ts`)**: Runs out of the box with zero external setup using Node's built-in `node:sqlite`, `scrypt` password hashing, HMAC-SHA256 Bearer tokens, magic-byte file upload validation, and parameterized SQL queries.
-  - **Supabase Production Mode (`supabase/migrations/*`)**: Connects directly to Supabase Auth, PostgreSQL with Row Level Security (RLS), `get_public_card_by_slug` RPC, and restricted Storage (`card-photos`) when `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` are provided.
+- **Backend**: Hono API (`server/`) on Cloudflare Pages Functions with D1 in production; Node + SQLite (`node:sqlite`) for local development and tests. Auth uses WebCrypto (PBKDF2 password hashing, HMAC-SHA256 tokens), magic-byte image validation, rate limits and Zod validation.
 
 ---
 
@@ -54,6 +52,7 @@ FestiveLink is a full-stack web application for creating, managing, and deliveri
    ```bash
    npm run dev
    ```
+   (site on port 3000, API on 8787)
 4. **Claim your Admin Account**:
    - Visit `/admin`.
    - On first launch (when `ADMIN_PASSCODE` is unset and no admin exists), an inline **Claim Admin Account** form appears to create your administrator email and password.
@@ -78,27 +77,38 @@ npm run build
 
 ---
 
-## Deployment
+## Deployment: Cloudflare Pages + D1 (free)
 
-FestiveLink has two backends. **Only the Express + SQLite mode is feature complete.** Supabase mode currently covers public card viewing, the packages list and photo upload only. Card creation, bulk generation, the contact form and the whole admin dashboard still call the Express `/api/*` routes, so a static-only host (Netlify, Cloudflare Pages) plus Supabase will **not** support them yet.
+The whole app (website + API + database + photos) runs on Cloudflare's free plan. There is no separate server to pay for.
 
-### Recommended: run the Express server (works today)
+1. **Create a free Cloudflare account** at dash.cloudflare.com.
+2. **Create the database:** *Storage & Databases → D1 SQL Database → Create* and name it `festivelink`. Tables are created automatically on the first request, so you do not need to run any SQL.
+3. **Create the site:** *Workers & Pages → Create → Pages → Connect to Git*, choose this repository, then set:
+   - Build command: `npm run build`
+   - Build output directory: `dist`
+   - Environment variable `NODE_VERSION` = `22`
+4. **Connect the database:** open the project → *Settings → Bindings → Add → D1 database*. Variable name must be exactly `DB`, database `festivelink`.
+5. **Add secrets:** *Settings → Variables and Secrets* (add them as Secrets):
+   - `OWNER_ADMIN_EMAIL`: your email (the only email allowed into `/admin`)
+   - `ADMIN_PASSCODE`: a long passphrase (16+ characters). This is your admin password.
+   - `SESSION_SECRET`: 32+ random characters (`openssl rand -hex 32`)
+6. **Redeploy** (*Deployments → Retry deployment*) so the bindings and secrets take effect.
+7. **Log in** at `/admin` with `OWNER_ADMIN_EMAIL` and `ADMIN_PASSCODE`.
 
-1. Pick a Node 22+ host with a persistent disk (Render, Railway or Fly.io). SQLite data and uploads live in `./data`, so mount a volume there.
-2. Build command `npm install && npm run build`, start command `npm start`.
-3. Set environment variables: `SESSION_SECRET` (32+ random chars), `OWNER_ADMIN_EMAIL` (your email), `NODE_ENV=production`.
-4. Visit `/admin` once to claim the admin account.
+Every push to `main` redeploys automatically. For a custom domain use *Custom domains* on the Pages project.
 
-### Putting Cloudflare in front (custom domain, CDN, HTTPS)
+### How it fits together
+- `functions/[[path]].ts` runs the API for `/api/*` and `/uploads/*` (routes are limited by `public/_routes.json`); everything else is the static React app.
+- `server/` holds the API (Hono). The same code runs on Cloudflare D1 in production and on SQLite locally.
+- Photos are resized in the browser and stored in the database, so no extra storage service is needed.
 
-1. Add your domain to Cloudflare and point a proxied `CNAME` at your Node host.
-2. Set SSL/TLS mode to **Full (strict)**.
-3. Add a cache rule for `/assets/*` and `/uploads/*`. Do not cache `/api/*`.
+### Free-tier limits to know
+- Workers free plan: 100,000 requests/day and 10 ms CPU per request. Admin login via `ADMIN_PASSCODE` is cheap; the first-run "claim admin account" form uses password hashing and may exceed the CPU limit, so prefer `ADMIN_PASSCODE`.
+- D1 free plan: 5 GB total storage. Photos are about 300 KB each after resizing, so thousands fit.
+- Rate limiting is per Cloudflare instance. For stronger protection add a free Cloudflare rate-limiting rule on `/api/*`.
 
-### Cloudflare Pages / Workers (not supported yet)
+### Self-hosting alternative (Node + SQLite)
+`npm run build && NODE_ENV=production npm start` serves the site and API from one process on a machine with a persistent disk. Set `SESSION_SECRET` and `OWNER_ADMIN_EMAIL`.
 
-Pages is static only, so it needs the API ported to Supabase (or to Workers + D1 + R2, since `node:sqlite` does not run on Workers). The SQL in `supabase/migrations/` is a starting point for that port.
-
-### Test generated public URLs
-
-Create a card from `/create`, open the `/card/...` link in a private window on desktop and mobile, and confirm the greeting, animation and tap-to-play music work.
+### Test the live site
+Create a card at `/create`, open the `/card/...` link in a private window on desktop and mobile, and confirm the greeting, animation and tap-to-play music work.

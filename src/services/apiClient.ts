@@ -250,6 +250,33 @@ export async function bulkCreatePublicCards(
   });
 }
 
+// Photos are stored in the database, so large images are resized in the browser first
+// (max 1600px, JPEG) to stay well under the server limit and keep cards fast on mobile data.
+const TARGET_UPLOAD_BYTES = 900_000;
+
+async function shrinkImageForUpload(file: File): Promise<Blob> {
+  if (file.size <= TARGET_UPLOAD_BYTES) return file;
+  const bitmap = await createImageBitmap(file);
+  let maxSide = 1600;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) break;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/jpeg', Math.max(0.5, 0.85 - attempt * 0.08))
+    );
+    if (blob && blob.size <= TARGET_UPLOAD_BYTES) return blob;
+    maxSide = Math.round(maxSide * 0.8);
+  }
+  throw new Error('This photo is too large to upload. Please choose a smaller image.');
+}
+
 export async function uploadCardPhoto(file: File): Promise<string> {
   const supabase = getSupabaseClient();
   if (supabase) {
@@ -264,16 +291,17 @@ export async function uploadCardPhoto(file: File): Promise<string> {
     return data.publicUrl;
   }
 
+  const prepared = await shrinkImageForUpload(file);
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
     reader.onerror = () => reject(new Error('Failed to read image file'));
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(prepared);
   });
 
   const res = await apiRequest<{ photoUrl: string }>('/api/uploads', {
     method: 'POST',
-    body: JSON.stringify({ dataUrl, mimeType: file.type }),
+    body: JSON.stringify({ dataUrl, mimeType: prepared.type }),
   });
   return res.photoUrl;
 }

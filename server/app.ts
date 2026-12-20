@@ -1,110 +1,112 @@
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import express, { type Express, type Request, type Response } from 'express';
 import {
   adminLoginSchema,
   bulkCardsSchema,
   cardCustomizationSchema,
   contactFormSchema,
   createOrderSchema,
-  MAX_IMAGE_SIZE_BYTES,
   packageUpdateSchema,
 } from '../src/utils/validation.ts';
-import {
-  hasAdminAccount,
-  hashPassword,
-  isOwnerEmail,
-  isPasscodeEnvConfigured,
-  issueSessionToken,
-  requireAdminMiddleware,
-  verifyPasscodeEnv,
-  verifyPassword,
-  type AuthenticatedRequest,
-} from './auth.ts';
-import { initDatabase } from './db.ts';
+import { createAuth, type AuthConfig } from './auth.ts';
+import type { BoundStatement, Db } from './db-adapter.ts';
+import { ensureSchema } from './schema.ts';
+import { createRouter, type Handler } from './router.ts';
+import { ALL_THEMES } from '../src/templates/allThemes.ts';
 import { getThemeById } from '../src/templates/allThemes.ts';
 
-interface CreateAppOptions {
-  dbPath?: string;
-  uploadsDir?: string;
-  disableRateLimit?: boolean;
-}
-
 function generateSecureSlug(): string {
-  return crypto.randomBytes(8).toString('base64url');
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function detectImageExtension(buffer: Buffer): { ext: string; mime: string } | null {
+function detectImageExtension(buffer: Uint8Array): { ext: string; mime: string } | null {
   if (buffer.length < 12) return null;
-  // JPEG: FF D8 FF
   if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
     return { ext: '.jpg', mime: 'image/jpeg' };
   }
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
-  if (
-    buffer[0] === 0x89 &&
-    buffer[1] === 0x50 &&
-    buffer[2] === 0x4e &&
-    buffer[3] === 0x47
-  ) {
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
     return { ext: '.png', mime: 'image/png' };
   }
-  // WebP: RIFF....WEBP
-  if (
-    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
-  ) {
+  const ascii = (from: number, to: number) => String.fromCharCode(...buffer.subarray(from, to));
+  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') {
     return { ext: '.webp', mime: 'image/webp' };
   }
   return null;
 }
 
-export function createApp(options: CreateAppOptions = {}): {
-  app: Express;
-  db: ReturnType<typeof initDatabase>;
-  uploadsDir: string;
-} {
-  const db = initDatabase(options.dbPath);
-  const uploadsDir = path.resolve(
-    options.uploadsDir ?? path.join(process.cwd(), 'data', 'uploads')
-  );
-  fs.mkdirSync(uploadsDir, { recursive: true });
+// D1 rows are limited to ~2 MB, so uploads are stored compressed (the browser resizes before upload).
+const MAX_STORED_IMAGE_BYTES = 1_200_000;
 
-  const app = express();
-  app.set('trust proxy', 1);
+export interface CreateAppOptions {
+  db: Db;
+  auth: AuthConfig;
+  disableRateLimit?: boolean;
+}
 
-  // Security headers
-  app.use((_req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    next();
+export function createApp(options: CreateAppOptions) {
+  const db = options.db;
+  const auth = createAuth(options.auth);
+  const {
+    hasAdminAccount,
+    hashPassword,
+    isOwnerEmail,
+    isPasscodeEnvConfigured,
+    issueSessionToken,
+    requireAdminMiddleware,
+    verifyPasscodeEnv,
+    verifyPassword,
+  } = auth;
+
+  const router = createRouter();
+  const app = router;
+  const hono = router.hono;
+
+  // Create tables + seed packages once per isolate/process, before any route runs.
+  let schemaReady: Promise<void> | null = null;
+  hono.use('*', async (c, next) => {
+    await (schemaReady ??= ensureSchema(db).catch((err) => {
+      schemaReady = null;
+      throw err;
+    }));
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+    await next();
   });
 
-  app.use(express.json({ limit: '8mb' }));
-
-  // Serve uploaded photos safely (no SVG, strict nosniff)
-  app.use(
-    '/uploads',
-    express.static(uploadsDir, {
-      fallthrough: false,
-      setHeaders: (res) => {
-        res.setHeader('X-Content-Type-Options', 'nosniff');
-        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  // Photos are stored in the database (no file system on Workers).
+  hono.get('/uploads/:name', async (c) => {
+    const id = c.req.param('name').replace(/\.(jpg|png|webp)$/, '');
+    if (!/^[0-9a-f-]{36}$/.test(id)) return c.json({ error: 'Not found' }, 404);
+    const row = await await db
+      .prepare('SELECT mime, data_base64 FROM uploads WHERE id = ?')
+      .get<{ mime: string; data_base64: string }>(id);
+    if (!row) return c.json({ error: 'Not found' }, 404);
+    const bin = atob(row.data_base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Response(bytes, {
+      headers: {
+        'Content-Type': row.mime,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'public, max-age=31536000, immutable',
       },
-    })
-  );
+    });
+  });
 
-  // Simple sliding-window rate limiter for auth & public mutation endpoints
+  // Simple in-memory rate limiter (per isolate). Add a Cloudflare rate-limiting rule for stronger protection.
   const rateHits = new Map<string, { count: number; resetAt: number }>();
-  const rateLimit = (maxRequests: number, windowMs: number) => {
-    return (req: Request, res: Response, next: express.NextFunction): void => {
+  const rateLimit = (maxRequests: number, windowMs: number): Handler => {
+    return (req, res, next) => {
       if (options.disableRateLimit) {
         next();
         return;
       }
       const key = `${req.ip || 'unknown'}:${req.path}`;
       const now = Date.now();
+      if (rateHits.size > 5000) {
+        for (const [k, v] of rateHits) if (now > v.resetAt) rateHits.delete(k);
+      }
       const entry = rateHits.get(key);
       if (!entry || now > entry.resetAt) {
         rateHits.set(key, { count: 1, resetAt: now + windowMs });
@@ -121,27 +123,27 @@ export function createApp(options: CreateAppOptions = {}): {
   };
 
   // Health & Config
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (_req, res) => {
     res.json({ status: 'ok', mode: 'local-sqlite' });
   });
 
-  app.get('/api/config', (_req, res) => {
+  app.get('/api/config', async (_req, res) => {
     res.json({
       mode: 'local',
-      hasAdmin: hasAdminAccount(db),
+      hasAdmin: await hasAdminAccount(db),
       passcodeOverrideActive: isPasscodeEnvConfigured(),
     });
   });
 
   // First-run Owner Admin Setup (strictly locked to OWNER_ADMIN_EMAIL & locks after first claim)
-  app.post('/api/auth/setup', rateLimit(10, 60_000), (req, res) => {
+  app.post('/api/auth/setup', rateLimit(10, 60_000), async (req, res) => {
     if (isPasscodeEnvConfigured()) {
       res.status(403).json({
         error: 'Admin setup is disabled because ADMIN_PASSCODE is configured on the server.',
       });
       return;
     }
-    if (hasAdminAccount(db)) {
+    if (await hasAdminAccount(db)) {
       res.status(409).json({ error: 'An administrator account has already been claimed.' });
       return;
     }
@@ -163,14 +165,14 @@ export function createApp(options: CreateAppOptions = {}): {
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     const fullName = parsed.data.fullName || 'Administrator';
-    const passwordHash = hashPassword(parsed.data.password);
+    const passwordHash = await hashPassword(parsed.data.password);
 
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO profiles (id, email, full_name, password_hash, role, created_at, updated_at)
       VALUES (?, ?, ?, ?, 'admin', ?, ?)
     `).run(id, email, fullName, passwordHash, now, now);
 
-    const token = issueSessionToken({ id, email, fullName, role: 'admin' });
+    const token = await issueSessionToken({ id, email, fullName, role: 'admin' });
     res.status(201).json({
       token,
       user: { id, email, fullName, role: 'admin' },
@@ -178,7 +180,7 @@ export function createApp(options: CreateAppOptions = {}): {
   });
 
   // Owner-Only Admin Login
-  app.post('/api/auth/login', rateLimit(15, 60_000), (req, res) => {
+  app.post('/api/auth/login', rateLimit(15, 60_000), async (req, res) => {
     const parsed = adminLoginSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid credentials' });
@@ -199,29 +201,29 @@ export function createApp(options: CreateAppOptions = {}): {
         res.status(401).json({ error: 'Invalid email or password' });
         return;
       }
-      const existing = db
+      const existing = await db
         .prepare('SELECT id, email, full_name FROM profiles WHERE email = ?')
         .get(email) as { id: string; email: string; full_name: string } | undefined;
 
       const id = existing?.id || 'env-admin';
       const fullName = existing?.full_name || 'Administrator';
-      const token = issueSessionToken({ id, email, fullName, role: 'admin' });
+      const token = await issueSessionToken({ id, email, fullName, role: 'admin' });
       res.json({ token, user: { id, email, fullName, role: 'admin' } });
       return;
     }
 
-    const profile = db
+    const profile = await db
       .prepare("SELECT id, email, full_name, password_hash, role FROM profiles WHERE email = ? AND role = 'admin'")
       .get(email) as
       | { id: string; email: string; full_name: string; password_hash: string; role: 'admin' }
       | undefined;
 
-    if (!profile || !verifyPassword(password, profile.password_hash)) {
+    if (!profile || !(await verifyPassword(password, profile.password_hash))) {
       res.status(401).json({ error: 'Invalid email or password' });
       return;
     }
 
-    const token = issueSessionToken({
+    const token = await issueSessionToken({
       id: profile.id,
       email: profile.email,
       fullName: profile.full_name,
@@ -239,7 +241,7 @@ export function createApp(options: CreateAppOptions = {}): {
     });
   });
 
-  app.get('/api/auth/me', requireAdminMiddleware(), (req: AuthenticatedRequest, res) => {
+  app.get('/api/auth/me', requireAdminMiddleware(), (req, res) => {
     res.json({
       user: {
         id: req.adminUser!.sub,
@@ -251,8 +253,8 @@ export function createApp(options: CreateAppOptions = {}): {
   });
 
   // Public Packages & Themes
-  app.get('/api/packages', (_req, res) => {
-    const rows = db
+  app.get('/api/packages', async (_req, res) => {
+    const rows = await db
       .prepare('SELECT * FROM packages ORDER BY price_usd ASC')
       .all() as Array<Record<string, unknown>>;
 
@@ -273,31 +275,30 @@ export function createApp(options: CreateAppOptions = {}): {
     });
   });
 
-  app.get('/api/themes', (_req, res) => {
-    const rows = db.prepare('SELECT * FROM themes').all() as Array<Record<string, unknown>>;
+  app.get('/api/themes', async (_req, res) => {
     res.json({
-      themes: rows.map((row) => ({
-        id: row.id,
-        slug: row.slug,
-        category: row.category,
-        name: row.name,
-        subtitle: row.subtitle,
-        description: row.description,
-        isPremium: Boolean(row.is_premium),
-        palette: JSON.parse(String(row.palette_json)),
+      themes: ALL_THEMES.map((theme) => ({
+        id: theme.id,
+        slug: theme.slug,
+        category: theme.category,
+        name: theme.name,
+        subtitle: theme.subtitle,
+        description: theme.description,
+        isPremium: Boolean(theme.isPremium),
+        palette: theme.palette,
       })),
     });
   });
 
   // Public Card Retrieval by unique slug — exposes ONLY safe public card fields
-  app.get('/api/cards/public/:slug', (req, res) => {
+  app.get('/api/cards/public/:slug', async (req, res) => {
     const slug = String(req.params.slug || '').trim();
     if (!/^[A-Za-z0-9_-]{6,64}$/.test(slug)) {
       res.status(404).json({ error: 'Card not found', code: 'NOT_FOUND' });
       return;
     }
 
-    const card = db
+    const card = await db
       .prepare(
         `SELECT slug, category, theme_id, card_title, recipient_name, sender_name, message,
                 background_style, animation_style, music_track, layout_style, font_style,
@@ -348,7 +349,7 @@ export function createApp(options: CreateAppOptions = {}): {
       return;
     }
 
-    db.prepare('UPDATE cards SET view_count = view_count + 1 WHERE slug = ?').run(slug);
+    await db.prepare('UPDATE cards SET view_count = view_count + 1 WHERE slug = ?').run(slug);
 
     const themeDefaults = getThemeById(card.theme_id);
 
@@ -379,7 +380,7 @@ export function createApp(options: CreateAppOptions = {}): {
   });
 
   // Public Card Generator creation endpoint (rate-limited + validated)
-  app.post('/api/cards/public', rateLimit(20, 60_000), (req, res) => {
+  app.post('/api/cards/public', rateLimit(20, 60_000), async (req, res) => {
     const parsed = cardCustomizationSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid card data' });
@@ -387,7 +388,7 @@ export function createApp(options: CreateAppOptions = {}): {
     }
 
     const data = parsed.data;
-    const themeExists = db.prepare('SELECT id FROM themes WHERE id = ?').get(data.themeId);
+    const themeExists = ALL_THEMES.find((t) => t.id === data.themeId);
     if (!themeExists) {
       res.status(400).json({ error: 'Selected theme does not exist' });
       return;
@@ -408,7 +409,7 @@ export function createApp(options: CreateAppOptions = {}): {
     const id = crypto.randomUUID();
     const slug = generateSecureSlug();
 
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO cards (
         id, slug, order_id, category, theme_id, card_title, recipient_name, sender_name,
         message, background_style, animation_style, music_track, layout_style, font_style,
@@ -468,7 +469,7 @@ export function createApp(options: CreateAppOptions = {}): {
   });
 
   // Bulk Public Card Generator endpoint (primarily for Wedding Guest Invitations)
-  app.post('/api/cards/public/bulk', rateLimit(10, 60_000), (req, res) => {
+  app.post('/api/cards/public/bulk', rateLimit(10, 60_000), async (req, res) => {
     const parsed = bulkCardsSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid bulk card data' });
@@ -476,7 +477,7 @@ export function createApp(options: CreateAppOptions = {}): {
     }
 
     const data = parsed.data;
-    const themeExists = db.prepare('SELECT id FROM themes WHERE id = ?').get(data.themeId);
+    const themeExists = ALL_THEMES.find((t) => t.id === data.themeId);
     if (!themeExists) {
       res.status(400).json({ error: 'Selected theme does not exist' });
       return;
@@ -511,13 +512,13 @@ export function createApp(options: CreateAppOptions = {}): {
       card: Record<string, unknown>;
     }> = [];
 
-    db.exec('BEGIN');
-    try {
+    const statements: BoundStatement[] = [];
+    {
       for (const recipientName of data.recipients) {
         const id = crypto.randomUUID();
         const slug = generateSecureSlug();
 
-        insertStmt.run(
+        statements.push(insertStmt.bind(
           id,
           slug,
           data.category,
@@ -540,7 +541,7 @@ export function createApp(options: CreateAppOptions = {}): {
           expiresAt,
           now,
           now
-        );
+        ));
 
         generated.push({
           recipientName,
@@ -570,17 +571,14 @@ export function createApp(options: CreateAppOptions = {}): {
           },
         });
       }
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
     }
+    await db.batch(statements);
 
     res.status(201).json({ cards: generated });
   });
 
   // Safe Photo Upload endpoint (validates actual binary magic bytes + size <= 5MB + path confinement)
-  app.post('/api/uploads', rateLimit(20, 60_000), (req, res) => {
+  app.post('/api/uploads', rateLimit(20, 60_000), async (req, res) => {
     const { dataUrl, mimeType } = req.body as { dataUrl?: unknown; mimeType?: unknown };
     if (typeof dataUrl !== 'string' || typeof mimeType !== 'string') {
       res.status(400).json({ error: 'Invalid upload payload' });
@@ -598,9 +596,11 @@ export function createApp(options: CreateAppOptions = {}): {
       return;
     }
 
-    const buffer = Buffer.from(match[2], 'base64');
-    if (buffer.length === 0 || buffer.length > MAX_IMAGE_SIZE_BYTES) {
-      res.status(400).json({ error: 'Image must be between 1 byte and 5 MB.' });
+    const bin = atob(match[2]);
+    const buffer = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) buffer[i] = bin.charCodeAt(i);
+    if (buffer.length === 0 || buffer.length > MAX_STORED_IMAGE_BYTES) {
+      res.status(400).json({ error: 'Image is too large. Please choose a smaller photo (max ~1.2 MB after resizing).' });
       return;
     }
 
@@ -610,19 +610,15 @@ export function createApp(options: CreateAppOptions = {}): {
       return;
     }
 
-    const filename = `${crypto.randomUUID()}${detected.ext}`;
-    const targetPath = path.resolve(uploadsDir, filename);
-    if (!targetPath.startsWith(uploadsDir + path.sep)) {
-      res.status(400).json({ error: 'Invalid file destination.' });
-      return;
-    }
-
-    fs.writeFileSync(targetPath, buffer);
-    res.status(201).json({ photoUrl: `/uploads/${filename}` });
+    const id = crypto.randomUUID();
+    await db
+      .prepare('INSERT INTO uploads (id, mime, data_base64, created_at) VALUES (?, ?, ?, ?)')
+      .run(id, detected.mime, match[2], new Date().toISOString());
+    res.status(201).json({ photoUrl: `/uploads/${id}${detected.ext}` });
   });
 
   // Public Contact Form
-  app.post('/api/contact', rateLimit(10, 60_000), (req, res) => {
+  app.post('/api/contact', rateLimit(10, 60_000), async (req, res) => {
     const parsed = contactFormSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid inquiry' });
@@ -631,7 +627,7 @@ export function createApp(options: CreateAppOptions = {}): {
 
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO contact_inquiries (id, name, email, occasion, message, created_at)
       VALUES (?, ?, ?, ?, ?, ?)
     `).run(id, parsed.data.name, parsed.data.email, parsed.data.occasion, parsed.data.message, now);
@@ -644,10 +640,10 @@ export function createApp(options: CreateAppOptions = {}): {
   // ========================
   const requireAdmin = requireAdminMiddleware();
 
-  app.get('/api/admin/dashboard', requireAdmin, (_req, res) => {
+  app.get('/api/admin/dashboard', requireAdmin, async (_req, res) => {
     const nowMs = Date.now();
 
-    const ordersRows = db
+    const ordersRows = await db
       .prepare(
         `SELECT
           o.*,
@@ -680,11 +676,11 @@ export function createApp(options: CreateAppOptions = {}): {
       )
       .all() as Array<Record<string, unknown>>;
 
-    const cardsRows = db
+    const cardsRows = await db
       .prepare('SELECT * FROM cards ORDER BY created_at DESC')
       .all() as Array<Record<string, unknown>>;
 
-    const inquiriesRows = db
+    const inquiriesRows = await db
       .prepare('SELECT * FROM contact_inquiries ORDER BY created_at DESC LIMIT 50')
       .all() as Array<Record<string, unknown>>;
 
@@ -793,7 +789,7 @@ export function createApp(options: CreateAppOptions = {}): {
   });
 
   // Create manual order + auto-generate unique personalized card
-  app.post('/api/admin/orders', requireAdmin, (req, res) => {
+  app.post('/api/admin/orders', requireAdmin, async (req, res) => {
     const parsed = createOrderSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid order input' });
@@ -801,7 +797,7 @@ export function createApp(options: CreateAppOptions = {}): {
     }
 
     const data = parsed.data;
-    const pkg = db
+    const pkg = await db
       .prepare('SELECT price_usd FROM packages WHERE slug = ?')
       .get(data.packageSlug) as { price_usd: number } | undefined;
     if (!pkg) {
@@ -809,13 +805,13 @@ export function createApp(options: CreateAppOptions = {}): {
       return;
     }
 
-    const themeExists = db.prepare('SELECT id FROM themes WHERE id = ?').get(data.themeId);
+    const themeExists = ALL_THEMES.find((t) => t.id === data.themeId);
     if (!themeExists) {
       res.status(400).json({ error: 'Selected theme does not exist' });
       return;
     }
 
-    const duplicateRef = db
+    const duplicateRef = await db
       .prepare('SELECT id FROM orders WHERE order_reference = ?')
       .get(data.orderReference);
     if (duplicateRef) {
@@ -832,12 +828,19 @@ export function createApp(options: CreateAppOptions = {}): {
       Date.now() + data.expirationDays * 24 * 60 * 60 * 1000
     ).toISOString();
 
-    db.exec('BEGIN');
-    try {
+    const themeDefaults = getThemeById(data.themeId);
+    const resolvedLayout = data.layoutStyle ?? themeDefaults.defaultLayout;
+    const resolvedFont = data.fontStyle ?? themeDefaults.defaultFont;
+    const resolved3D = data.card3DStyle ?? themeDefaults.default3DStyle ?? 'floating-3d';
+    const resolvedLang = data.language ?? (resolvedFont === 'urdu-nastaliq' ? 'ur' : themeDefaults.language ?? 'en');
+    const resolvedPhotoMode = data.photoMode ?? 'single';
+    const resolvedPhotoFrame = data.photoFrame ?? 'classic-mat';
+
+    await db.batch([
       db.prepare(`
         INSERT INTO orders (id, order_reference, marketplace_source, customer_name, customer_email, package_slug, order_status, delivery_deadline, notes, amount_usd, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
+      `).bind(
         orderId,
         data.orderReference,
         data.marketplaceSource,
@@ -850,12 +853,12 @@ export function createApp(options: CreateAppOptions = {}): {
         pkg.price_usd,
         now,
         now
-      );
+      ),
 
       db.prepare(`
         INSERT INTO payment_records (id, order_id, provider, external_transaction_id, amount_usd, currency, payment_status, verified_at, created_at, updated_at)
         VALUES (?, ?, 'manual_marketplace', ?, ?, 'USD', ?, ?, ?, ?)
-      `).run(
+      `).bind(
         paymentId,
         orderId,
         data.orderReference,
@@ -864,20 +867,12 @@ export function createApp(options: CreateAppOptions = {}): {
         data.paymentStatus === 'paid' ? now : null,
         now,
         now
-      );
-
-      const themeDefaults = getThemeById(data.themeId);
-      const resolvedLayout = data.layoutStyle ?? themeDefaults.defaultLayout;
-      const resolvedFont = data.fontStyle ?? themeDefaults.defaultFont;
-      const resolved3D = data.card3DStyle ?? themeDefaults.default3DStyle ?? 'floating-3d';
-      const resolvedLang = data.language ?? (resolvedFont === 'urdu-nastaliq' ? 'ur' : themeDefaults.language ?? 'en');
-      const resolvedPhotoMode = data.photoMode ?? 'single';
-      const resolvedPhotoFrame = data.photoFrame ?? 'classic-mat';
+      ),
 
       db.prepare(`
         INSERT INTO cards (id, slug, order_id, category, theme_id, card_title, recipient_name, sender_name, message, background_style, animation_style, music_track, layout_style, font_style, card_3d_style, language, photo_mode, photo_frame, photo_url, secondary_photo_url, status, expires_at, view_count, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, 0, ?, ?)
-      `).run(
+      `).bind(
         cardId,
         slug,
         orderId,
@@ -901,13 +896,8 @@ export function createApp(options: CreateAppOptions = {}): {
         expiresAt,
         now,
         now
-      );
-
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
+      )
+    ]);
 
     res.status(201).json({
       orderId,
@@ -917,9 +907,9 @@ export function createApp(options: CreateAppOptions = {}): {
     });
   });
 
-  app.patch('/api/admin/orders/:id', requireAdmin, (req, res) => {
+  app.patch('/api/admin/orders/:id', requireAdmin, async (req, res) => {
     const id = String(req.params.id);
-    const existing = db.prepare('SELECT id FROM orders WHERE id = ?').get(id);
+    const existing = await db.prepare('SELECT id FROM orders WHERE id = ?').get(id);
     if (!existing) {
       res.status(404).json({ error: 'Order not found' });
       return;
@@ -935,7 +925,7 @@ export function createApp(options: CreateAppOptions = {}): {
     const now = new Date().toISOString();
 
     if (orderStatus && ['pending', 'in_progress', 'completed', 'delivered', 'cancelled'].includes(orderStatus)) {
-      db.prepare('UPDATE orders SET order_status = ?, updated_at = ? WHERE id = ?').run(
+      await db.prepare('UPDATE orders SET order_status = ?, updated_at = ? WHERE id = ?').run(
         orderStatus,
         now,
         id
@@ -943,7 +933,7 @@ export function createApp(options: CreateAppOptions = {}): {
     }
 
     if (typeof notes === 'string') {
-      db.prepare('UPDATE orders SET notes = ?, updated_at = ? WHERE id = ?').run(
+      await db.prepare('UPDATE orders SET notes = ?, updated_at = ? WHERE id = ?').run(
         notes.slice(0, 1000),
         now,
         id
@@ -951,7 +941,7 @@ export function createApp(options: CreateAppOptions = {}): {
     }
 
     if (deliveryDeadline !== undefined) {
-      db.prepare('UPDATE orders SET delivery_deadline = ?, updated_at = ? WHERE id = ?').run(
+      await db.prepare('UPDATE orders SET delivery_deadline = ?, updated_at = ? WHERE id = ?').run(
         deliveryDeadline || null,
         now,
         id
@@ -959,7 +949,7 @@ export function createApp(options: CreateAppOptions = {}): {
     }
 
     if (paymentStatus && ['unpaid', 'pending_verification', 'paid', 'refunded'].includes(paymentStatus)) {
-      db.prepare(
+      await db.prepare(
         'UPDATE payment_records SET payment_status = ?, verified_at = ?, updated_at = ? WHERE order_id = ?'
       ).run(paymentStatus, paymentStatus === 'paid' ? now : null, now, id);
     }
@@ -968,9 +958,9 @@ export function createApp(options: CreateAppOptions = {}): {
   });
 
   // Update a single card by ID (strictly isolated to that card ID)
-  app.put('/api/admin/cards/:id', requireAdmin, (req, res) => {
+  app.put('/api/admin/cards/:id', requireAdmin, async (req, res) => {
     const id = String(req.params.id);
-    const existing = db.prepare('SELECT id FROM cards WHERE id = ?').get(id);
+    const existing = await db.prepare('SELECT id FROM cards WHERE id = ?').get(id);
     if (!existing) {
       res.status(404).json({ error: 'Card not found' });
       return;
@@ -991,7 +981,7 @@ export function createApp(options: CreateAppOptions = {}): {
     const resolvedPhotoMode = data.photoMode ?? 'single';
     const resolvedPhotoFrame = data.photoFrame ?? 'classic-mat';
     const now = new Date().toISOString();
-    db.prepare(`
+    await db.prepare(`
       UPDATE cards
       SET category = ?, theme_id = ?, card_title = ?, recipient_name = ?, sender_name = ?,
           message = ?, background_style = ?, animation_style = ?, music_track = ?,
@@ -1023,7 +1013,7 @@ export function createApp(options: CreateAppOptions = {}): {
     res.json({ ok: true });
   });
 
-  app.patch('/api/admin/cards/:id/status', requireAdmin, (req, res) => {
+  app.patch('/api/admin/cards/:id/status', requireAdmin, async (req, res) => {
     const id = String(req.params.id);
     const { status } = req.body as { status?: string };
     if (!status || !['active', 'inactive', 'expired'].includes(status)) {
@@ -1031,7 +1021,7 @@ export function createApp(options: CreateAppOptions = {}): {
       return;
     }
 
-    const result = db
+    const result = await db
       .prepare('UPDATE cards SET status = ?, updated_at = ? WHERE id = ?')
       .run(status, new Date().toISOString(), id);
 
@@ -1043,7 +1033,7 @@ export function createApp(options: CreateAppOptions = {}): {
     res.json({ ok: true });
   });
 
-  app.patch('/api/admin/cards/:id/extend', requireAdmin, (req, res) => {
+  app.patch('/api/admin/cards/:id/extend', requireAdmin, async (req, res) => {
     const id = String(req.params.id);
     const days = Number((req.body as { days?: unknown })?.days ?? 90);
     if (!Number.isInteger(days) || days < 1 || days > 3650) {
@@ -1051,7 +1041,7 @@ export function createApp(options: CreateAppOptions = {}): {
       return;
     }
 
-    const card = db
+    const card = await db
       .prepare('SELECT expires_at FROM cards WHERE id = ?')
       .get(id) as { expires_at: string } | undefined;
     if (!card) {
@@ -1062,7 +1052,7 @@ export function createApp(options: CreateAppOptions = {}): {
     const baseTime = Math.max(Date.now(), new Date(card.expires_at).getTime());
     const nextExpires = new Date(baseTime + days * 24 * 60 * 60 * 1000).toISOString();
 
-    db.prepare("UPDATE cards SET expires_at = ?, status = 'active', updated_at = ? WHERE id = ?").run(
+    await db.prepare("UPDATE cards SET expires_at = ?, status = 'active', updated_at = ? WHERE id = ?").run(
       nextExpires,
       new Date().toISOString(),
       id
@@ -1071,9 +1061,9 @@ export function createApp(options: CreateAppOptions = {}): {
     res.json({ expiresAt: nextExpires });
   });
 
-  app.delete('/api/admin/cards/:id', requireAdmin, (req, res) => {
+  app.delete('/api/admin/cards/:id', requireAdmin, async (req, res) => {
     const id = String(req.params.id);
-    const result = db.prepare('DELETE FROM cards WHERE id = ?').run(id);
+    const result = await db.prepare('DELETE FROM cards WHERE id = ?').run(id);
     if (result.changes === 0) {
       res.status(404).json({ error: 'Card not found' });
       return;
@@ -1081,26 +1071,21 @@ export function createApp(options: CreateAppOptions = {}): {
     res.json({ ok: true });
   });
 
-  app.delete('/api/admin/orders/:id', requireAdmin, (req, res) => {
+  app.delete('/api/admin/orders/:id', requireAdmin, async (req, res) => {
     const id = String(req.params.id);
-    db.exec('BEGIN');
-    try {
-      db.prepare('DELETE FROM cards WHERE order_id = ?').run(id);
-      const result = db.prepare('DELETE FROM orders WHERE id = ?').run(id);
-      if (result.changes === 0) {
-        db.exec('ROLLBACK');
-        res.status(404).json({ error: 'Order not found' });
-        return;
-      }
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
+    const existing = await db.prepare('SELECT id FROM orders WHERE id = ?').get(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
     }
+    await db.batch([
+      db.prepare('DELETE FROM cards WHERE order_id = ?').bind(id),
+      db.prepare('DELETE FROM orders WHERE id = ?').bind(id),
+    ]);
     res.json({ ok: true });
   });
 
-  app.put('/api/admin/packages/:slug', requireAdmin, (req, res) => {
+  app.put('/api/admin/packages/:slug', requireAdmin, async (req, res) => {
     const slug = String(req.params.slug);
     const parsed = packageUpdateSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -1109,7 +1094,7 @@ export function createApp(options: CreateAppOptions = {}): {
     }
 
     const now = new Date().toISOString();
-    const result = db
+    const result = await db
       .prepare(
         `UPDATE packages
          SET price_usd = ?, features_json = ?, audience_label = COALESCE(?, audience_label), updated_at = ?
@@ -1130,5 +1115,5 @@ export function createApp(options: CreateAppOptions = {}): {
     res.json({ ok: true });
   });
 
-  return { app, db, uploadsDir };
+  return { app: hono, db };
 }

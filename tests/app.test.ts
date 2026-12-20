@@ -2,17 +2,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
+import { serve } from '@hono/node-server';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../server/app.ts';
+import { createNodeDb } from '../server/db-node.ts';
 import { cardCustomizationSchema, validateImageFileClient } from '../src/utils/validation.ts';
-
-process.env.OWNER_ADMIN_EMAIL = 'owner@example.com';
 
 describe('FestiveLink Full-Stack Integration & Security Suite', () => {
   let baseUrl = '';
-  let server: ReturnType<ReturnType<typeof createApp>['app']['listen']>;
+  let server: ReturnType<typeof serve>;
   let tmpDir = '';
-  let dbInstance: ReturnType<typeof createApp>['db'];
+  let dbInstance: ReturnType<typeof createNodeDb>;
   let adminToken = '';
 
   let cardSlugA = '';
@@ -22,17 +22,16 @@ describe('FestiveLink Full-Stack Integration & Security Suite', () => {
 
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'festivelink-test-'));
-    const { app, db } = createApp({
-      dbPath: path.join(tmpDir, 'test.sqlite'),
-      uploadsDir: path.join(tmpDir, 'uploads'),
+    dbInstance = createNodeDb(path.join(tmpDir, 'test.sqlite'));
+    const { app } = createApp({
+      db: dbInstance,
+      auth: { sessionSecret: 'test-secret-test-secret-test-secret', ownerEmail: 'owner@example.com', strict: true },
       disableRateLimit: true,
     });
-    dbInstance = db;
 
     await new Promise<void>((resolve) => {
-      server = app.listen(0, '127.0.0.1', () => {
-        const addr = server.address() as AddressInfo;
-        baseUrl = `http://127.0.0.1:${addr.port}`;
+      server = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' }, (info: AddressInfo) => {
+        baseUrl = `http://127.0.0.1:${info.port}`;
         resolve();
       });
     });
@@ -378,7 +377,7 @@ describe('FestiveLink Full-Stack Integration & Security Suite', () => {
     const inactiveLookup = await fetch(`${baseUrl}/api/cards/public/${cardSlugA}`);
     expect(inactiveLookup.status).toBe(410);
 
-    dbInstance
+    await dbInstance
       .prepare('UPDATE cards SET expires_at = ? WHERE id = ?')
       .run(new Date(Date.now() - 60_000).toISOString(), cardIdB);
 
