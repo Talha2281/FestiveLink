@@ -6,6 +6,7 @@ import {
   Image as ImageIcon,
   Lock,
   Music,
+  PenTool,
   Search,
   Smartphone,
   Users,
@@ -375,6 +376,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 >
                   <Users className="h-4 w-4 text-[#E8C56E]" />
                   <span>Wedding Bulk Invites</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/team-card/demo-team-birthday')}
+                  className="inline-flex min-h-[46px] items-center gap-2 rounded-lg border border-[#C9A24D]/45 bg-[#121D18] px-5 py-3 text-sm font-medium text-[#FAF6EC] whitespace-nowrap transition-colors hover:bg-[#192821]"
+                >
+                  <PenTool className="h-4 w-4 text-[#E8C56E]" />
+                  <span>3D Signable Team Card</span>
                 </button>
               </div>
 

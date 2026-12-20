@@ -240,3 +240,70 @@ export function sanitizeDisplayUrl(url: string | null | undefined): string | nul
     return null;
   }
 }
+
+export const SIGNABLE_FONT_ENUM = z.enum([
+  'Caveat',
+  'Dancing Script',
+  'Great Vibes',
+  'Satisfy',
+  'Patrick Hand',
+  'Indie Flower',
+]);
+
+export const OCCASION_ENUM = z.enum([
+  'christmas',
+  'birthday',
+  'valentine',
+  'wedding',
+  'anniversary',
+  'eid',
+  'new_year',
+  'thank_you',
+]);
+
+export const teamCardCreateSchema = z.object({
+  occasion: OCCASION_ENUM.default('birthday'),
+  cardTitle: z.string().trim().min(2, 'Card title must be at least 2 characters').max(80),
+  recipientName: z.string().trim().min(1, 'Recipient name is required').max(60),
+  hostName: z.string().trim().min(1, 'Organizer name is required').max(60),
+  subtitleMessage: z.string().trim().max(240).default(''),
+});
+
+export const teamCardUpdateSchema = z.object({
+  occasion: OCCASION_ENUM.optional(),
+  cardTitle: z.string().trim().min(2).max(80).optional(),
+  recipientName: z.string().trim().min(1).max(60).optional(),
+  subtitleMessage: z.string().trim().max(240).optional(),
+});
+
+const drawingStrokeSchema = z.object({
+  points: z
+    .array(z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]))
+    .min(1)
+    .max(500),
+  width: z.number().min(1).max(24),
+});
+
+export const teamCardNoteSchema = z
+  .object({
+    pageIndex: z.number().int().min(0).max(5),
+    noteType: z.enum(['text', 'drawing']),
+    authorName: z.string().trim().min(1, 'Your name is required').max(48),
+    textContent: z.string().trim().max(320).default(''),
+    drawingStrokes: z.array(drawingStrokeSchema).max(120).default([]),
+    fontFamily: SIGNABLE_FONT_ENUM.default('Caveat'),
+    inkColor: z.string().regex(/^#[0-9A-Fa-f]{6}$/, 'Invalid ink color'),
+    isMetallic: z.boolean().default(false),
+    x: z.number().min(0.1).max(0.9).default(0.5),
+    y: z.number().min(0.12).max(0.88).default(0.5),
+    scale: z.number().min(0.45).max(2.0).default(1.0),
+    rotation: z.number().min(-45).max(45).default(0),
+  })
+  .refine(
+    (val) => {
+      if (val.noteType === 'text') return val.textContent.trim().length >= 1;
+      return val.drawingStrokes.length >= 1;
+    },
+    { message: 'Please write a message or draw a signature before saving.' }
+  );
+

@@ -3,6 +3,7 @@ import { AuthProvider, useAuth } from './hooks/useAuth';
 import { LandingPage } from './pages/LandingPage';
 import { GeneratorPage } from './pages/GeneratorPage';
 import { PublicCardPage } from './pages/PublicCardPage';
+import { TeamCardPage } from './pages/TeamCardPage';
 import { AdminLoginPage } from './pages/AdminLoginPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { NotFoundPage } from './pages/NotFoundPage';
@@ -48,6 +49,21 @@ function AppRouter() {
         initialCategory={initialCategory}
         initialThemeId={initialThemeId}
         initialMode={initialMode}
+      />
+    );
+  }
+
+  if (pathname === '/team-card' || pathname.startsWith('/team-card/')) {
+    const rawSlug =
+      pathname === '/team-card'
+        ? 'demo-team-birthday'
+        : pathname.slice('/team-card/'.length).split('/')[0] || 'demo-team-birthday';
+    const accessKey = searchParams.get('access');
+    return (
+      <TeamCardPage
+        slugParam={rawSlug}
+        accessKeyParam={accessKey}
+        onNavigate={navigate}
       />
     );
   }

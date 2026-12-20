@@ -285,3 +285,59 @@ export interface ContactInquiry {
   message: string;
   createdAt: string;
 }
+
+export type SignableFontFamily =
+  | 'Caveat'
+  | 'Dancing Script'
+  | 'Great Vibes'
+  | 'Satisfy'
+  | 'Patrick Hand'
+  | 'Indie Flower';
+
+export interface DrawingStroke {
+  points: Array<[number, number]>;
+  width: number;
+}
+
+export interface TeamCardNote {
+  id: string;
+  pageIndex: number;
+  noteType: 'text' | 'drawing';
+  authorName: string;
+  textContent: string;
+  drawingStrokes: DrawingStroke[];
+  fontFamily: SignableFontFamily;
+  inkColor: string;
+  isMetallic: boolean;
+  x: number;
+  y: number;
+  scale: number;
+  rotation: number;
+  isMine: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TeamCardPublic {
+  slug: string;
+  occasion: OccasionCategorySlug;
+  cardTitle: string;
+  recipientName: string;
+  hostName: string;
+  subtitleMessage: string;
+  pageCount: number;
+  isDemo: boolean;
+  createdAt: string;
+}
+
+export interface TeamCardAccess {
+  isOwner: boolean;
+  canSign: boolean;
+}
+
+export interface TeamCardBundle {
+  card: TeamCardPublic;
+  notes: TeamCardNote[];
+  access: TeamCardAccess;
+}
+

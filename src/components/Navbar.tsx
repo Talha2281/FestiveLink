@@ -77,13 +77,13 @@ export const Navbar: React.FC<NavbarProps> = ({
             Themes
           </a>
           <a
-            href="#how-it-works"
-            onClick={(e) => handleLink(e, '#how-it-works')}
+            href="/team-card/demo-team-birthday"
+            onClick={(e) => handleLink(e, '/team-card/demo-team-birthday')}
             className={`whitespace-nowrap shrink-0 transition-colors hover:underline underline-offset-4 ${
               isDark ? 'hover:text-white' : 'hover:text-slate-900'
             }`}
           >
-            How It Works
+            3D Team Card
           </a>
           <a
             href="#pricing"
@@ -136,8 +136,12 @@ export const Navbar: React.FC<NavbarProps> = ({
             <a href="#themes" onClick={(e) => handleLink(e, '#themes')} className="py-2">
               Themes
             </a>
-            <a href="#how-it-works" onClick={(e) => handleLink(e, '#how-it-works')} className="py-2">
-              How It Works
+            <a
+              href="/team-card/demo-team-birthday"
+              onClick={(e) => handleLink(e, '/team-card/demo-team-birthday')}
+              className="py-2"
+            >
+              3D Team Card
             </a>
             <a href="#pricing" onClick={(e) => handleLink(e, '#pricing')} className="py-2">
               Pricing

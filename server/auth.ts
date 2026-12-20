@@ -129,3 +129,35 @@ export function requireAdminMiddleware() {
     next();
   };
 }
+
+export function sha256Hex(raw: string): string {
+  return crypto.createHash('sha256').update(raw, 'utf8').digest('hex');
+}
+
+export function timingSafeHexMatch(rawSecret: string, expectedSha256Hex: string): boolean {
+  const actual = Buffer.from(sha256Hex(rawSecret), 'utf8');
+  const expected = Buffer.from(expectedSha256Hex, 'utf8');
+  if (actual.length !== expected.length) return false;
+  return crypto.timingSafeEqual(actual, expected);
+}
+
+export function signScopedId(value: string): string {
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(value, 'utf8').digest('base64url');
+  return `${value}.${sig}`;
+}
+
+export function verifyScopedId(signed: string): string | null {
+  const idx = signed.lastIndexOf('.');
+  if (idx <= 0) return null;
+  const val = signed.slice(0, idx);
+  const sig = signed.slice(idx + 1);
+  const expected = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(val, 'utf8')
+    .digest('base64url');
+  const a = Buffer.from(sig, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return null;
+  return crypto.timingSafeEqual(a, b) ? val : null;
+}
+

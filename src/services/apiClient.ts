@@ -21,6 +21,10 @@ import type {
   PhotoFrameStyle,
   PhotoMode,
   PublicCardView,
+  TeamCardAccess,
+  TeamCardBundle,
+  TeamCardNote,
+  TeamCardPublic,
   ThemeConfig,
 } from '../types';
 import { ALL_THEMES } from '../templates/allThemes';
@@ -84,11 +88,12 @@ async function apiRequest<T>(
   if (!headers.has('Content-Type') && options.body) {
     headers.set('Content-Type', 'application/json');
   }
+  headers.set('X-Requested-With', 'FestiveLink');
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const res = await fetch(path, { ...options, headers });
+  const res = await fetch(path, { ...options, headers, credentials: 'same-origin' });
   const data = (await res.json().catch(() => ({}))) as T & { error?: string; code?: string };
   if (!res.ok) {
     const err = new Error(data.error || `Request failed (${res.status})`) as Error & {
@@ -395,3 +400,186 @@ export async function updatePackageTier(
     token
   );
 }
+
+// =====================================
+// COLLABORATIVE 3D SIGNABLE TEAM E-CARD
+// =====================================
+
+export interface TeamCardFetchResult extends TeamCardBundle {
+  contributorKey?: string;
+  signerToken?: string;
+}
+
+export interface TeamCardCreateResponse {
+  card: TeamCardPublic;
+  access: TeamCardAccess;
+  contributorKey: string;
+  ownerKey: string;
+  sharePath: string;
+  contributorPath: string;
+}
+
+export interface TeamCardNoteInput {
+  pageIndex: number;
+  noteType: 'text' | 'drawing';
+  authorName: string;
+  textContent: string;
+  drawingStrokes: Array<{ points: Array<[number, number]>; width: number }>;
+  fontFamily: TeamCardNote['fontFamily'];
+  inkColor: string;
+  isMetallic: boolean;
+  x: number;
+  y: number;
+  scale: number;
+  rotation: number;
+}
+
+function buildTeamHeaders(opts?: {
+  adminToken?: string | null;
+  ownerKey?: string | null;
+  contributorKey?: string | null;
+  signerToken?: string | null;
+}): Record<string, string> {
+  const h: Record<string, string> = {};
+  if (opts?.ownerKey) h['X-Owner-Key'] = opts.ownerKey;
+  if (opts?.contributorKey) h['X-Contributor-Key'] = opts.contributorKey;
+  if (opts?.signerToken) h['X-Signer-Token'] = opts.signerToken;
+  return h;
+}
+
+export async function fetchTeamCard(
+  slug: string,
+  opts?: {
+    accessKey?: string | null;
+    adminToken?: string | null;
+    ownerKey?: string | null;
+    signerToken?: string | null;
+  }
+): Promise<TeamCardFetchResult> {
+  const qs = opts?.accessKey ? `?access=${encodeURIComponent(opts.accessKey)}` : '';
+  return apiRequest<TeamCardFetchResult>(
+    `/api/team-cards/${encodeURIComponent(slug)}${qs}`,
+    {
+      method: 'GET',
+      headers: buildTeamHeaders({
+        ownerKey: opts?.ownerKey,
+        contributorKey: opts?.accessKey,
+        signerToken: opts?.signerToken,
+      }),
+    },
+    opts?.adminToken
+  );
+}
+
+export async function createTeamCard(payload: {
+  occasion: OccasionCategorySlug;
+  cardTitle: string;
+  recipientName: string;
+  hostName: string;
+  subtitleMessage?: string;
+}): Promise<TeamCardCreateResponse> {
+  return apiRequest<TeamCardCreateResponse>('/api/team-cards', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function claimTeamCardOwner(
+  slug: string,
+  ownerKey: string,
+  adminToken?: string | null
+): Promise<{ ok: boolean; contributorKey: string }> {
+  return apiRequest(
+    `/api/team-cards/${encodeURIComponent(slug)}/claim-owner`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ ownerKey }),
+    },
+    adminToken
+  );
+}
+
+export async function updateTeamCardSettings(
+  slug: string,
+  payload: {
+    occasion?: OccasionCategorySlug;
+    cardTitle?: string;
+    recipientName?: string;
+    subtitleMessage?: string;
+  },
+  opts?: { adminToken?: string | null; ownerKey?: string | null }
+): Promise<{ card: TeamCardPublic }> {
+  return apiRequest(
+    `/api/team-cards/${encodeURIComponent(slug)}`,
+    {
+      method: 'PATCH',
+      headers: buildTeamHeaders({ ownerKey: opts?.ownerKey }),
+      body: JSON.stringify(payload),
+    },
+    opts?.adminToken
+  );
+}
+
+export async function createTeamCardNote(
+  slug: string,
+  payload: TeamCardNoteInput,
+  opts?: {
+    adminToken?: string | null;
+    ownerKey?: string | null;
+    contributorKey?: string | null;
+    signerToken?: string | null;
+  }
+): Promise<{ note: TeamCardNote; signerToken?: string }> {
+  return apiRequest(
+    `/api/team-cards/${encodeURIComponent(slug)}/notes`,
+    {
+      method: 'POST',
+      headers: buildTeamHeaders(opts),
+      body: JSON.stringify(payload),
+    },
+    opts?.adminToken
+  );
+}
+
+export async function updateTeamCardNote(
+  slug: string,
+  noteId: string,
+  payload: TeamCardNoteInput,
+  opts?: {
+    adminToken?: string | null;
+    ownerKey?: string | null;
+    contributorKey?: string | null;
+    signerToken?: string | null;
+  }
+): Promise<{ note: TeamCardNote }> {
+  return apiRequest(
+    `/api/team-cards/${encodeURIComponent(slug)}/notes/${encodeURIComponent(noteId)}`,
+    {
+      method: 'PUT',
+      headers: buildTeamHeaders(opts),
+      body: JSON.stringify(payload),
+    },
+    opts?.adminToken
+  );
+}
+
+export async function deleteTeamCardNote(
+  slug: string,
+  noteId: string,
+  opts?: {
+    adminToken?: string | null;
+    ownerKey?: string | null;
+    contributorKey?: string | null;
+    signerToken?: string | null;
+  }
+): Promise<void> {
+  await apiRequest(
+    `/api/team-cards/${encodeURIComponent(slug)}/notes/${encodeURIComponent(noteId)}`,
+    {
+      method: 'DELETE',
+      headers: buildTeamHeaders(opts),
+    },
+    opts?.adminToken
+  );
+}
+

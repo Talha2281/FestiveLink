@@ -441,4 +441,192 @@ describe('FestiveLink Full-Stack Integration & Security Suite', () => {
     const fakeSvgFile = new File(['<svg></svg>'], 'evil.svg', { type: 'image/svg+xml' });
     expect(validateImageFileClient(fakeSvgFile).valid).toBe(false);
   });
+
+  it('10. Collaborative 3D Signable Team E-Card supports blank setup, contributor signing, author isolation, and owner moderation', async () => {
+    // 1. Create a blank team card (starts with 0 notes)
+    const createRes = await fetch(`${baseUrl}/api/team-cards`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'FestiveLink',
+      },
+      body: JSON.stringify({
+        occasion: 'birthday',
+        cardTitle: 'Happy Birthday Zara!',
+        recipientName: 'Zara Khan',
+        hostName: 'Engineering Squad',
+        subtitleMessage: 'Sign a page for Zara!',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = await createRes.json();
+    expect(created.card.occasion).toBe('birthday');
+    expect(created.contributorKey).toBeTruthy();
+    expect(created.ownerKey).toBeTruthy();
+
+    const slug = created.card.slug as string;
+    const ownerKey = created.ownerKey as string;
+    const contributorKey = created.contributorKey as string;
+
+    // 2. Plain viewer sees blank sheet (0 notes) and cannot sign
+    const viewerRes = await fetch(`${baseUrl}/api/team-cards/${slug}`);
+    expect(viewerRes.status).toBe(200);
+    const viewerData = await viewerRes.json();
+    expect(viewerData.notes.length).toBe(0);
+    expect(viewerData.access.canSign).toBe(false);
+    expect(viewerData.access.isOwner).toBe(false);
+
+    const blockedSign = await fetch(`${baseUrl}/api/team-cards/${slug}/notes`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'FestiveLink',
+      },
+      body: JSON.stringify({
+        pageIndex: 0,
+        noteType: 'text',
+        authorName: 'Intruder',
+        textContent: 'Unauthorized note',
+        drawingStrokes: [],
+        fontFamily: 'Caveat',
+        inkColor: '#1E293B',
+        isMetallic: false,
+        x: 0.5,
+        y: 0.5,
+        scale: 1,
+        rotation: 0,
+      }),
+    });
+    expect(blockedSign.status).toBe(403);
+
+    // 3. Contributor with contributorKey can view and sign typed + drawn metallic notes
+    const contribFetch = await fetch(
+      `${baseUrl}/api/team-cards/${slug}?access=${encodeURIComponent(contributorKey)}`
+    );
+    expect(contribFetch.status).toBe(200);
+    const contribFetchBody = await contribFetch.json();
+    expect(contribFetchBody.access.canSign).toBe(true);
+
+    const signTextRes = await fetch(`${baseUrl}/api/team-cards/${slug}/notes`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'FestiveLink',
+        'X-Contributor-Key': contributorKey,
+      },
+      body: JSON.stringify({
+        pageIndex: 0,
+        noteType: 'text',
+        authorName: 'Maya Patel',
+        textContent: 'Happy Birthday Zara! Best lead ever!',
+        drawingStrokes: [],
+        fontFamily: 'Dancing Script',
+        inkColor: '#D4AF37',
+        isMetallic: true,
+        x: 0.35,
+        y: 0.45,
+        scale: 1.15,
+        rotation: -4,
+      }),
+    });
+    expect(signTextRes.status).toBe(201);
+    const signedText = await signTextRes.json();
+    expect(signedText.note.isMine).toBe(true);
+    expect(signedText.signerToken).toBeTruthy();
+
+    const mayaNoteId = signedText.note.id as string;
+    const mayaSignerToken = signedText.signerToken as string;
+
+    // Second contributor draws a freehand metallic sketch
+    const signDrawRes = await fetch(`${baseUrl}/api/team-cards/${slug}/notes`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'FestiveLink',
+        'X-Contributor-Key': contributorKey,
+      },
+      body: JSON.stringify({
+        pageIndex: 1,
+        noteType: 'drawing',
+        authorName: 'Bilal',
+        textContent: '',
+        drawingStrokes: [{ width: 5, points: [[0.2, 0.2], [0.8, 0.8]] }],
+        fontFamily: 'Caveat',
+        inkColor: '#C87D6A',
+        isMetallic: true,
+        x: 0.55,
+        y: 0.52,
+        scale: 1,
+        rotation: 5,
+      }),
+    });
+    expect(signDrawRes.status).toBe(201);
+    const signedDraw = await signDrawRes.json();
+    const bilalNoteId = signedDraw.note.id as string;
+
+    // 4. Author can move/edit their own note, but cannot delete Bilal's note
+    const mayaEditRes = await fetch(`${baseUrl}/api/team-cards/${slug}/notes/${mayaNoteId}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'FestiveLink',
+        'X-Contributor-Key': contributorKey,
+        'X-Signer-Token': mayaSignerToken,
+      },
+      body: JSON.stringify({
+        pageIndex: 0,
+        noteType: 'text',
+        authorName: 'Maya Patel',
+        textContent: 'Happy Birthday Zara! Best engineering lead ever!',
+        drawingStrokes: [],
+        fontFamily: 'Satisfy',
+        inkColor: '#D4AF37',
+        isMetallic: true,
+        x: 0.42,
+        y: 0.48,
+        scale: 1.2,
+        rotation: 2,
+      }),
+    });
+    expect(mayaEditRes.status).toBe(200);
+
+    const crossDelete = await fetch(`${baseUrl}/api/team-cards/${slug}/notes/${bilalNoteId}`, {
+      method: 'DELETE',
+      headers: {
+        'X-Requested-With': 'FestiveLink',
+        'X-Contributor-Key': contributorKey,
+        'X-Signer-Token': mayaSignerToken,
+      },
+    });
+    expect(crossDelete.status).toBe(403);
+
+    // 5. Owner can switch occasion for everyone and delete any note
+    const ownerOccasionRes = await fetch(`${baseUrl}/api/team-cards/${slug}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'FestiveLink',
+        'X-Owner-Key': ownerKey,
+      },
+      body: JSON.stringify({ occasion: 'eid', cardTitle: 'Eid Mubarak Team!' }),
+    });
+    expect(ownerOccasionRes.status).toBe(200);
+    const updatedCard = await ownerOccasionRes.json();
+    expect(updatedCard.card.occasion).toBe('eid');
+
+    const ownerDeleteBilal = await fetch(`${baseUrl}/api/team-cards/${slug}/notes/${bilalNoteId}`, {
+      method: 'DELETE',
+      headers: {
+        'X-Requested-With': 'FestiveLink',
+        'X-Owner-Key': ownerKey,
+      },
+    });
+    expect(ownerDeleteBilal.status).toBe(200);
+
+    const finalViewer = await (await fetch(`${baseUrl}/api/team-cards/${slug}`)).json();
+    expect(finalViewer.card.occasion).toBe('eid');
+    expect(finalViewer.notes.length).toBe(1);
+    expect(finalViewer.notes[0].authorName).toBe('Maya Patel');
+  });
 });
+

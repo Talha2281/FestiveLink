@@ -10,6 +10,9 @@ import {
   createOrderSchema,
   MAX_IMAGE_SIZE_BYTES,
   packageUpdateSchema,
+  teamCardCreateSchema,
+  teamCardNoteSchema,
+  teamCardUpdateSchema,
 } from '../src/utils/validation.ts';
 import {
   hasAdminAccount,
@@ -18,8 +21,13 @@ import {
   isPasscodeEnvConfigured,
   issueSessionToken,
   requireAdminMiddleware,
+  sha256Hex,
+  signScopedId,
+  timingSafeHexMatch,
   verifyPasscodeEnv,
   verifyPassword,
+  verifyScopedId,
+  verifySessionToken,
   type AuthenticatedRequest,
 } from './auth.ts';
 import { initDatabase } from './db.ts';
@@ -1127,6 +1135,597 @@ export function createApp(options: CreateAppOptions = {}): {
       res.status(404).json({ error: 'Package not found' });
       return;
     }
+    res.json({ ok: true });
+  });
+
+  // =============================================
+  // COLLABORATIVE 3D SIGNABLE TEAM E-CARD ROUTES
+  // =============================================
+  const parseCookies = (req: Request): Record<string, string> => {
+    const raw = req.headers.cookie;
+    if (!raw) return {};
+    const out: Record<string, string> = {};
+    for (const part of raw.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx <= 0) continue;
+      const key = part.slice(0, idx).trim();
+      const val = part.slice(idx + 1).trim();
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+    return out;
+  };
+
+  const setScopedCookie = (res: Response, req: Request, name: string, value: string): void => {
+    const isHttps =
+      req.secure ||
+      String(req.headers['x-forwarded-proto'] || '')
+        .toLowerCase()
+        .includes('https');
+    const cookieParts = [
+      `${name}=${encodeURIComponent(value)}`,
+      'Path=/',
+      `Max-Age=${90 * 24 * 60 * 60}`,
+      'HttpOnly',
+    ];
+    if (isHttps) {
+      cookieParts.push('Secure', 'SameSite=None', 'Partitioned');
+    } else {
+      cookieParts.push('SameSite=Lax');
+    }
+    res.append('Set-Cookie', cookieParts.join('; '));
+  };
+
+  const verifyCsrfOrigin = (req: Request): boolean => {
+    if (req.headers['x-requested-with'] === 'FestiveLink') return true;
+    const origin = req.headers.origin;
+    const host = (req.headers['x-forwarded-host'] || req.headers.host || '') as string;
+    if (!origin) return true;
+    try {
+      const parsed = new URL(origin);
+      return Boolean(host && parsed.host === host.split(',')[0].trim());
+    } catch {
+      return false;
+    }
+  };
+
+  const getCallerSignerSid = (req: Request): string | null => {
+    const headerTok = String(req.headers['x-signer-token'] || '').trim();
+    if (headerTok) {
+      const verified = verifyScopedId(headerTok);
+      if (verified) return verified;
+    }
+    const cookies = parseCookies(req);
+    const cookieTok = cookies['fl_signer_sid'];
+    if (cookieTok) {
+      return verifyScopedId(cookieTok);
+    }
+    return null;
+  };
+
+  const resolveTeamCardAccess = (
+    req: Request,
+    cardRow: {
+      slug: string;
+      contributor_key: string;
+      owner_key_hash: string;
+      is_demo: number;
+    }
+  ): { isOwner: boolean; canSign: boolean; accessMatchedFromQuery: boolean } => {
+    const cookies = parseCookies(req);
+
+    // 1. Platform Admin Bearer token grants owner rights
+    let isOwner = false;
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const session = verifySessionToken(authHeader.slice('Bearer '.length).trim());
+      if (session) isOwner = true;
+    }
+
+    // 2. Card Owner Key header or verified HttpOnly owner cookie
+    if (!isOwner) {
+      const headerOwnerKey = String(req.headers['x-owner-key'] || '').trim();
+      if (headerOwnerKey && timingSafeHexMatch(headerOwnerKey, cardRow.owner_key_hash)) {
+        isOwner = true;
+      }
+    }
+    if (!isOwner) {
+      const ownerCookie = cookies[`fl_to_${cardRow.slug}`];
+      const verifiedOwnerSlug = ownerCookie ? verifyScopedId(ownerCookie) : null;
+      if (verifiedOwnerSlug === cardRow.slug) {
+        isOwner = true;
+      }
+    }
+
+    // 3. Contributor access via query/header/cookie, Owner, or Demo card
+    const providedAccess = String(
+      req.query.access || req.headers['x-contributor-key'] || ''
+    ).trim();
+    const contribMatch =
+      Boolean(providedAccess) &&
+      providedAccess.length === cardRow.contributor_key.length &&
+      crypto.timingSafeEqual(
+        Buffer.from(providedAccess, 'utf8'),
+        Buffer.from(cardRow.contributor_key, 'utf8')
+      );
+
+    const contribCookie = cookies[`fl_tc_${cardRow.slug}`];
+    const verifiedContribSlug = contribCookie ? verifyScopedId(contribCookie) : null;
+
+    const canSign =
+      isOwner ||
+      Boolean(cardRow.is_demo) ||
+      contribMatch ||
+      verifiedContribSlug === cardRow.slug;
+
+    return { isOwner, canSign, accessMatchedFromQuery: contribMatch };
+  };
+
+  const mapNoteRow = (row: Record<string, unknown>, callerSid: string | null) => ({
+    id: String(row.id),
+    pageIndex: Number(row.page_index),
+    noteType: String(row.note_type) as 'text' | 'drawing',
+    authorName: String(row.author_name),
+    textContent: String(row.text_content || ''),
+    drawingStrokes: JSON.parse(String(row.drawing_strokes_json || '[]')),
+    fontFamily: String(row.font_family),
+    inkColor: String(row.ink_color),
+    isMetallic: Boolean(row.is_metallic),
+    x: Number(row.pos_x),
+    y: Number(row.pos_y),
+    scale: Number(row.scale),
+    rotation: Number(row.rotation),
+    isMine: Boolean(callerSid && String(row.author_session_id) === callerSid),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  });
+
+  app.get('/api/team-cards/:slug', (req, res) => {
+    const slug = String(req.params.slug || '').trim();
+    if (!/^[A-Za-z0-9_-]{4,80}$/.test(slug)) {
+      res.status(404).json({ error: 'Signable card not found' });
+      return;
+    }
+
+    const row = db
+      .prepare('SELECT * FROM team_cards WHERE slug = ?')
+      .get(slug) as
+      | {
+          id: string;
+          slug: string;
+          occasion: string;
+          card_title: string;
+          recipient_name: string;
+          host_name: string;
+          subtitle_message: string;
+          page_count: number;
+          contributor_key: string;
+          owner_key_hash: string;
+          is_demo: number;
+          created_at: string;
+        }
+      | undefined;
+
+    if (!row) {
+      res.status(404).json({ error: 'Signable card not found' });
+      return;
+    }
+
+    const { isOwner, canSign, accessMatchedFromQuery } = resolveTeamCardAccess(req, row);
+    if (accessMatchedFromQuery) {
+      setScopedCookie(res, req, `fl_tc_${row.slug}`, signScopedId(row.slug));
+    }
+
+    let callerSid = getCallerSignerSid(req);
+    let signerToken: string | undefined;
+    if (!callerSid) {
+      callerSid = crypto.randomUUID();
+      signerToken = signScopedId(callerSid);
+      setScopedCookie(res, req, 'fl_signer_sid', signerToken);
+    }
+
+    const noteRows = db
+      .prepare('SELECT * FROM team_card_notes WHERE team_card_id = ? ORDER BY created_at ASC')
+      .all(row.id) as Array<Record<string, unknown>>;
+
+    res.json({
+      card: {
+        slug: row.slug,
+        occasion: row.occasion,
+        cardTitle: row.card_title,
+        recipientName: row.recipient_name,
+        hostName: row.host_name,
+        subtitleMessage: row.subtitle_message,
+        pageCount: Number(row.page_count),
+        isDemo: Boolean(row.is_demo),
+        createdAt: row.created_at,
+      },
+      notes: noteRows.map((n) => mapNoteRow(n, callerSid)),
+      access: { isOwner, canSign },
+      ...(isOwner ? { contributorKey: row.contributor_key } : {}),
+      ...(signerToken ? { signerToken } : {}),
+    });
+  });
+
+  app.post('/api/team-cards', rateLimit(15, 60_000), (req, res) => {
+    const parsed = teamCardCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid team card input' });
+      return;
+    }
+
+    const id = crypto.randomUUID();
+    const slug = `team-${generateSecureSlug().toLowerCase()}`;
+    const contributorKey = crypto.randomBytes(12).toString('base64url');
+    const ownerKey = crypto.randomBytes(16).toString('base64url');
+    const ownerKeyHash = sha256Hex(ownerKey);
+    const now = new Date().toISOString();
+
+    db.prepare(`
+      INSERT INTO team_cards (
+        id, slug, occasion, card_title, recipient_name, host_name, subtitle_message,
+        page_count, contributor_key, owner_key_hash, is_demo, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 6, ?, ?, 0, ?, ?)
+    `).run(
+      id,
+      slug,
+      parsed.data.occasion,
+      parsed.data.cardTitle,
+      parsed.data.recipientName,
+      parsed.data.hostName,
+      parsed.data.subtitleMessage,
+      contributorKey,
+      ownerKeyHash,
+      now,
+      now
+    );
+
+    setScopedCookie(res, req, `fl_to_${slug}`, signScopedId(slug));
+    setScopedCookie(res, req, `fl_tc_${slug}`, signScopedId(slug));
+
+    res.status(201).json({
+      card: {
+        slug,
+        occasion: parsed.data.occasion,
+        cardTitle: parsed.data.cardTitle,
+        recipientName: parsed.data.recipientName,
+        hostName: parsed.data.hostName,
+        subtitleMessage: parsed.data.subtitleMessage,
+        pageCount: 6,
+        isDemo: false,
+        createdAt: now,
+      },
+      access: { isOwner: true, canSign: true },
+      contributorKey,
+      ownerKey,
+      sharePath: `/team-card/${slug}`,
+      contributorPath: `/team-card/${slug}?access=${encodeURIComponent(contributorKey)}`,
+    });
+  });
+
+  app.post('/api/team-cards/:slug/claim-owner', rateLimit(15, 60_000), (req, res) => {
+    const slug = String(req.params.slug || '').trim();
+    const row = db
+      .prepare('SELECT slug, contributor_key, owner_key_hash FROM team_cards WHERE slug = ?')
+      .get(slug) as
+      | { slug: string; contributor_key: string; owner_key_hash: string }
+      | undefined;
+
+    if (!row) {
+      res.status(404).json({ error: 'Signable card not found' });
+      return;
+    }
+
+    const { ownerKey } = req.body as { ownerKey?: unknown };
+    let authorized = false;
+
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      if (verifySessionToken(authHeader.slice('Bearer '.length).trim())) {
+        authorized = true;
+      }
+    }
+    if (!authorized && typeof ownerKey === 'string' && ownerKey.trim()) {
+      authorized = timingSafeHexMatch(ownerKey.trim(), row.owner_key_hash);
+    }
+
+    if (!authorized) {
+      res.status(403).json({ error: 'Invalid owner key' });
+      return;
+    }
+
+    setScopedCookie(res, req, `fl_to_${row.slug}`, signScopedId(row.slug));
+    setScopedCookie(res, req, `fl_tc_${row.slug}`, signScopedId(row.slug));
+
+    res.json({ ok: true, contributorKey: row.contributor_key });
+  });
+
+  app.patch('/api/team-cards/:slug', rateLimit(20, 60_000), (req, res) => {
+    if (!verifyCsrfOrigin(req)) {
+      res.status(403).json({ error: 'Invalid origin' });
+      return;
+    }
+
+    const slug = String(req.params.slug || '').trim();
+    const row = db
+      .prepare('SELECT * FROM team_cards WHERE slug = ?')
+      .get(slug) as
+      | {
+          id: string;
+          slug: string;
+          occasion: string;
+          card_title: string;
+          recipient_name: string;
+          host_name: string;
+          subtitle_message: string;
+          page_count: number;
+          contributor_key: string;
+          owner_key_hash: string;
+          is_demo: number;
+          created_at: string;
+        }
+      | undefined;
+
+    if (!row) {
+      res.status(404).json({ error: 'Signable card not found' });
+      return;
+    }
+
+    const { isOwner } = resolveTeamCardAccess(req, row);
+    if (!isOwner) {
+      res.status(403).json({ error: 'Only the card owner can change the occasion or card details.' });
+      return;
+    }
+
+    const parsed = teamCardUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid update' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const nextOccasion = parsed.data.occasion ?? row.occasion;
+    const nextTitle = parsed.data.cardTitle ?? row.card_title;
+    const nextRecipient = parsed.data.recipientName ?? row.recipient_name;
+    const nextSubtitle = parsed.data.subtitleMessage ?? row.subtitle_message;
+
+    db.prepare(`
+      UPDATE team_cards
+      SET occasion = ?, card_title = ?, recipient_name = ?, subtitle_message = ?, updated_at = ?
+      WHERE id = ?
+    `).run(nextOccasion, nextTitle, nextRecipient, nextSubtitle, now, row.id);
+
+    res.json({
+      card: {
+        slug: row.slug,
+        occasion: nextOccasion,
+        cardTitle: nextTitle,
+        recipientName: nextRecipient,
+        hostName: row.host_name,
+        subtitleMessage: nextSubtitle,
+        pageCount: Number(row.page_count),
+        isDemo: Boolean(row.is_demo),
+        createdAt: row.created_at,
+      },
+    });
+  });
+
+  app.post('/api/team-cards/:slug/notes', rateLimit(40, 60_000), (req, res) => {
+    if (!verifyCsrfOrigin(req)) {
+      res.status(403).json({ error: 'Invalid origin' });
+      return;
+    }
+
+    const slug = String(req.params.slug || '').trim();
+    const row = db
+      .prepare('SELECT id, slug, contributor_key, owner_key_hash, is_demo FROM team_cards WHERE slug = ?')
+      .get(slug) as
+      | {
+          id: string;
+          slug: string;
+          contributor_key: string;
+          owner_key_hash: string;
+          is_demo: number;
+        }
+      | undefined;
+
+    if (!row) {
+      res.status(404).json({ error: 'Signable card not found' });
+      return;
+    }
+
+    const { canSign } = resolveTeamCardAccess(req, row);
+    if (!canSign) {
+      res.status(403).json({ error: 'Contributor access is required to sign this card.' });
+      return;
+    }
+
+    const parsed = teamCardNoteSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid note input' });
+      return;
+    }
+
+    let callerSid = getCallerSignerSid(req);
+    let signerToken: string | undefined;
+    if (!callerSid) {
+      callerSid = crypto.randomUUID();
+      signerToken = signScopedId(callerSid);
+      setScopedCookie(res, req, 'fl_signer_sid', signerToken);
+    }
+
+    const noteId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const d = parsed.data;
+
+    db.prepare(`
+      INSERT INTO team_card_notes (
+        id, team_card_id, page_index, note_type, author_name, author_session_id,
+        text_content, drawing_strokes_json, font_family, ink_color, is_metallic,
+        pos_x, pos_y, scale, rotation, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      noteId,
+      row.id,
+      d.pageIndex,
+      d.noteType,
+      d.authorName,
+      callerSid,
+      d.textContent,
+      JSON.stringify(d.drawingStrokes),
+      d.fontFamily,
+      d.inkColor,
+      d.isMetallic ? 1 : 0,
+      d.x,
+      d.y,
+      d.scale,
+      d.rotation,
+      now,
+      now
+    );
+
+    const saved = db
+      .prepare('SELECT * FROM team_card_notes WHERE id = ?')
+      .get(noteId) as Record<string, unknown>;
+
+    res.status(201).json({
+      note: mapNoteRow(saved, callerSid),
+      ...(signerToken ? { signerToken } : {}),
+    });
+  });
+
+  app.put('/api/team-cards/:slug/notes/:noteId', rateLimit(60, 60_000), (req, res) => {
+    if (!verifyCsrfOrigin(req)) {
+      res.status(403).json({ error: 'Invalid origin' });
+      return;
+    }
+
+    const slug = String(req.params.slug || '').trim();
+    const noteId = String(req.params.noteId || '').trim();
+
+    const cardRow = db
+      .prepare('SELECT id, slug, contributor_key, owner_key_hash, is_demo FROM team_cards WHERE slug = ?')
+      .get(slug) as
+      | {
+          id: string;
+          slug: string;
+          contributor_key: string;
+          owner_key_hash: string;
+          is_demo: number;
+        }
+      | undefined;
+
+    if (!cardRow) {
+      res.status(404).json({ error: 'Signable card not found' });
+      return;
+    }
+
+    const noteRow = db
+      .prepare('SELECT * FROM team_card_notes WHERE id = ? AND team_card_id = ?')
+      .get(noteId, cardRow.id) as Record<string, unknown> | undefined;
+
+    if (!noteRow) {
+      res.status(404).json({ error: 'Note not found' });
+      return;
+    }
+
+    const { isOwner, canSign } = resolveTeamCardAccess(req, cardRow);
+    const callerSid = getCallerSignerSid(req);
+    const isAuthor = Boolean(callerSid && String(noteRow.author_session_id) === callerSid);
+
+    if (!isOwner && !(canSign && isAuthor)) {
+      res.status(403).json({ error: 'You can only edit your own signed notes.' });
+      return;
+    }
+
+    const parsed = teamCardNoteSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid note update' });
+      return;
+    }
+
+    const d = parsed.data;
+    const now = new Date().toISOString();
+
+    db.prepare(`
+      UPDATE team_card_notes
+      SET page_index = ?, note_type = ?, author_name = ?, text_content = ?,
+          drawing_strokes_json = ?, font_family = ?, ink_color = ?, is_metallic = ?,
+          pos_x = ?, pos_y = ?, scale = ?, rotation = ?, updated_at = ?
+      WHERE id = ? AND team_card_id = ?
+    `).run(
+      d.pageIndex,
+      d.noteType,
+      d.authorName,
+      d.textContent,
+      JSON.stringify(d.drawingStrokes),
+      d.fontFamily,
+      d.inkColor,
+      d.isMetallic ? 1 : 0,
+      d.x,
+      d.y,
+      d.scale,
+      d.rotation,
+      now,
+      noteId,
+      cardRow.id
+    );
+
+    const updated = db
+      .prepare('SELECT * FROM team_card_notes WHERE id = ?')
+      .get(noteId) as Record<string, unknown>;
+
+    res.json({ note: mapNoteRow(updated, callerSid) });
+  });
+
+  app.delete('/api/team-cards/:slug/notes/:noteId', rateLimit(40, 60_000), (req, res) => {
+    if (!verifyCsrfOrigin(req)) {
+      res.status(403).json({ error: 'Invalid origin' });
+      return;
+    }
+
+    const slug = String(req.params.slug || '').trim();
+    const noteId = String(req.params.noteId || '').trim();
+
+    const cardRow = db
+      .prepare('SELECT id, slug, contributor_key, owner_key_hash, is_demo FROM team_cards WHERE slug = ?')
+      .get(slug) as
+      | {
+          id: string;
+          slug: string;
+          contributor_key: string;
+          owner_key_hash: string;
+          is_demo: number;
+        }
+      | undefined;
+
+    if (!cardRow) {
+      res.status(404).json({ error: 'Signable card not found' });
+      return;
+    }
+
+    const noteRow = db
+      .prepare('SELECT id, author_session_id FROM team_card_notes WHERE id = ? AND team_card_id = ?')
+      .get(noteId, cardRow.id) as { id: string; author_session_id: string } | undefined;
+
+    if (!noteRow) {
+      res.status(404).json({ error: 'Note not found' });
+      return;
+    }
+
+    const { isOwner, canSign } = resolveTeamCardAccess(req, cardRow);
+    const callerSid = getCallerSignerSid(req);
+    const isAuthor = Boolean(callerSid && noteRow.author_session_id === callerSid);
+
+    if (!isOwner && !(canSign && isAuthor)) {
+      res.status(403).json({ error: 'Only the card owner or note author can delete this note.' });
+      return;
+    }
+
+    db.prepare('DELETE FROM team_card_notes WHERE id = ? AND team_card_id = ?').run(noteId, cardRow.id);
     res.json({ ok: true });
   });
 

@@ -120,8 +120,46 @@ export function initDatabase(dbFilePath?: string): DatabaseSync {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS team_cards (
+      id TEXT PRIMARY KEY,
+      slug TEXT UNIQUE NOT NULL,
+      occasion TEXT NOT NULL DEFAULT 'birthday',
+      card_title TEXT NOT NULL,
+      recipient_name TEXT NOT NULL,
+      host_name TEXT NOT NULL,
+      subtitle_message TEXT NOT NULL DEFAULT '',
+      page_count INTEGER NOT NULL DEFAULT 6,
+      contributor_key TEXT NOT NULL,
+      owner_key_hash TEXT NOT NULL,
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS team_card_notes (
+      id TEXT PRIMARY KEY,
+      team_card_id TEXT NOT NULL REFERENCES team_cards(id) ON DELETE CASCADE,
+      page_index INTEGER NOT NULL DEFAULT 0,
+      note_type TEXT NOT NULL CHECK (note_type IN ('text', 'drawing')),
+      author_name TEXT NOT NULL,
+      author_session_id TEXT NOT NULL,
+      text_content TEXT NOT NULL DEFAULT '',
+      drawing_strokes_json TEXT NOT NULL DEFAULT '[]',
+      font_family TEXT NOT NULL DEFAULT 'Caveat',
+      ink_color TEXT NOT NULL DEFAULT '#1E293B',
+      is_metallic INTEGER NOT NULL DEFAULT 0,
+      pos_x REAL NOT NULL DEFAULT 0.5,
+      pos_y REAL NOT NULL DEFAULT 0.5,
+      scale REAL NOT NULL DEFAULT 1.0,
+      rotation REAL NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_cards_slug ON cards(slug);
     CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(order_status);
+    CREATE INDEX IF NOT EXISTS idx_team_cards_slug ON team_cards(slug);
+    CREATE INDEX IF NOT EXISTS idx_team_notes_card ON team_card_notes(team_card_id, page_index);
   `);
 
   // Safe migrations for pre-existing local SQLite databases
@@ -346,6 +384,156 @@ function seedInitialData(db: DatabaseSync): void {
       'active',
       oneYear,
       8,
+      now,
+      now
+    );
+  }
+
+  // Seed one interactive Demo Signable 3D Team Card if team_cards is empty
+  const teamCount = db.prepare('SELECT COUNT(*) as count FROM team_cards').get() as { count: number };
+  if (teamCount.count === 0) {
+    const demoCardId = 'team-card-demo-birthday';
+    db.prepare(`
+      INSERT INTO team_cards (
+        id, slug, occasion, card_title, recipient_name, host_name, subtitle_message,
+        page_count, contributor_key, owner_key_hash, is_demo, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 6, ?, ?, 1, ?, ?)
+    `).run(
+      demoCardId,
+      'demo-team-birthday',
+      'birthday',
+      'Happy Birthday, Sarah!',
+      'Sarah Chen',
+      'Design & Product Team',
+      'Flip through our team pages, hover any note to see who wrote it, or click Sign the card to add your own wish.',
+      'demo-team-open-key',
+      'demo-owner-locked',
+      now,
+      now
+    );
+
+    const insertNote = db.prepare(`
+      INSERT INTO team_card_notes (
+        id, team_card_id, page_index, note_type, author_name, author_session_id,
+        text_content, drawing_strokes_json, font_family, ink_color, is_metallic,
+        pos_x, pos_y, scale, rotation, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    insertNote.run(
+      'demo-note-1',
+      demoCardId,
+      0,
+      'text',
+      'Maya Patel',
+      'seed-maya',
+      'Happy Birthday Sarah! Thank you for bringing clarity, warmth, and endless kindness to every sprint.',
+      '[]',
+      'Caveat',
+      '#1E3A8A',
+      0,
+      0.5,
+      0.34,
+      1.05,
+      -4,
+      now,
+      now
+    );
+
+    insertNote.run(
+      'demo-note-2',
+      demoCardId,
+      0,
+      'text',
+      'David Kim',
+      'seed-david',
+      'Wishing you an unforgettable year ahead — cheers to more launch celebrations!',
+      '[]',
+      'Dancing Script',
+      '#D4AF37',
+      1,
+      0.52,
+      0.72,
+      1.0,
+      3,
+      now,
+      now
+    );
+
+    insertNote.run(
+      'demo-note-3',
+      demoCardId,
+      1,
+      'text',
+      'Elena Rostova',
+      'seed-elena',
+      'So grateful to build alongside you every day. Have the sweetest celebration!',
+      '[]',
+      'Satisfy',
+      '#9F1239',
+      0,
+      0.48,
+      0.38,
+      0.98,
+      2,
+      now,
+      now
+    );
+
+    // Sample drawn star doodle on page 1
+    insertNote.run(
+      'demo-note-4',
+      demoCardId,
+      1,
+      'drawing',
+      'Liam Brooks',
+      'seed-liam',
+      '',
+      JSON.stringify([
+        {
+          points: [
+            [0.5, 0.14],
+            [0.6, 0.42],
+            [0.88, 0.42],
+            [0.65, 0.6],
+            [0.74, 0.86],
+            [0.5, 0.7],
+            [0.26, 0.86],
+            [0.35, 0.6],
+            [0.12, 0.42],
+            [0.4, 0.42],
+            [0.5, 0.14],
+          ],
+          width: 4.5,
+        },
+      ]),
+      'Caveat',
+      '#D4AF37',
+      1,
+      0.52,
+      0.74,
+      0.92,
+      -6,
+      now,
+      now
+    );
+
+    insertNote.run(
+      'demo-note-5',
+      demoCardId,
+      2,
+      'text',
+      'Amina Tariq',
+      'seed-amina',
+      'Here is to another bright chapter — happy birthday from the whole engineering crew!',
+      '[]',
+      'Patrick Hand',
+      '#14532D',
+      0,
+      0.5,
+      0.46,
+      1.0,
+      -2,
       now,
       now
     );
